@@ -1,0 +1,14 @@
+[Unit]
+Description=Sync AgentCenter cloud knowledge with GitHub personal-wiki
+Documentation=file:///opt/agentcenter/app/guide/cloud-deploy.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/opt/agentcenter/app/.env
+Environment=AGENTCENTER_DATA_DIR=/opt/agentcenter/data
+Environment=AGENTCENTER_LOG_DIR=/opt/agentcenter/logs
+ExecStart=/opt/agentcenter/app/scripts/sync-knowledge-github.sh
+Nice=10

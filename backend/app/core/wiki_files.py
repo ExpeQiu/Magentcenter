@@ -8,6 +8,7 @@ from pathlib import Path
 
 from app.core.content_roots import wiki_dir
 from app.core.knowledge import KnowledgeHit, redact_secrets
+from app.core.l1_ontology import consolidate, describe
 from app.core.wiki_layers import FACETS, LAYER_L1, layer_weight
 
 logger = logging.getLogger(__name__)
@@ -86,13 +87,13 @@ def list_wiki_hits(*, layers: list[str] | None = None, limit: int = 50) -> list[
     for path, text in _iter_markdown(root):
         rel = path.relative_to(root)
         layer, facet = _placement(rel)
-        if want and layer not in want:
+        hit = _hit(root, path, rel, text, layer, facet, 1.0)
+        if want and hit.layer not in want:
             continue
-        hits.append(_hit(root, path, rel, text, layer, facet, 1.0))
-        if len(hits) >= cap:
-            break
-    logger.info("wiki listed count=%d path=%s", len(hits), root)
-    return hits
+        hits.append(hit)
+    hits = consolidate(hits)
+    logger.info("wiki listed count=%d path=%s", len(hits[:cap]), root)
+    return hits[:cap]
 
 
 def search_wiki_hits(
@@ -111,19 +112,32 @@ def search_wiki_hits(
         return []
     want = {item for item in (layers or []) if item}
     needle = (query or "").strip().lower()
-    hits: list[KnowledgeHit] = []
+    scanned: list[KnowledgeHit] = []
+    matched: set[str] = set()
+    concepts: set[str] = set()
     for path, text in _iter_markdown(root):
         rel = path.relative_to(root)
         layer, facet = _placement(rel)
-        if want and layer not in want:
-            continue
         title = _title(text, path.stem)
         blob = f"{title}\n{text}".lower()
-        if needle and needle not in blob and not any(tok in blob for tok in tokens):
+        hit = _hit(root, path, rel, text, layer, facet, 1.0)
+        if want and hit.layer not in want:
             continue
         kw = 2.0 if needle and needle in title.lower() else 1.0
-        score = kw * layer_weight(layer, weight_raw)
-        hits.append(_hit(root, path, rel, text, layer, facet, score))
+        hit.score = kw * layer_weight(hit.layer or layer, weight_raw)
+        direct = not needle or needle in blob or any(tok in blob for tok in tokens)
+        concept = str((hit.payload.get("ontology") or {}).get("concept") or "")
+        if direct:
+            matched.add(hit.id)
+            if concept:
+                concepts.add(concept)
+        scanned.append(hit)
+    chosen = [
+        hit
+        for hit in scanned
+        if hit.id in matched or str((hit.payload.get("ontology") or {}).get("concept") or "") in concepts
+    ]
+    hits = consolidate(chosen)
     hits.sort(key=lambda item: (-item.score, item.title))
     logger.info("wiki search q=%r hits=%d path=%s", (query or "")[:80], len(hits[:limit]), root)
     return hits[: max(1, min(limit, 50))]
@@ -169,17 +183,19 @@ def _hit(
     score: float,
 ) -> KnowledgeHit:
     title = _title(text, path.stem)
+    onto = describe(rel, title, text, layer, facet)
+    status = str(onto.get("status") or "active")
     return KnowledgeHit(
         id=f"wiki:{rel.as_posix()}",
         kind="shared_fact",
-        layer=layer,
-        facet=facet,
+        layer=str(onto.get("layer") or layer),
+        facet=str(onto.get("facet") or facet),
         source_type="wiki_file",
         source_id=rel.as_posix(),
         title=title,
         snippet=_snippet(text) or title,
-        status="active",
-        tags=["src:wiki", f"type:{facet}"],
-        payload={"rel": rel.as_posix(), "summary": _snippet(text)},
+        status=status,
+        tags=["src:wiki", f"type:{onto.get('facet') or facet}"],
+        payload={"rel": rel.as_posix(), "summary": _snippet(text), "ontology": onto},
         score=score,
     )

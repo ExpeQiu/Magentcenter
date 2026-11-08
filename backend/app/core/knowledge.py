@@ -396,7 +396,7 @@ async def distill_from_task(
     error: str = "",
     keep_archive: bool = False,
 ) -> dict[str, str]:
-    """任务结束后按层沉淀。每条收尾写 experiences；成功有步骤写 procedural；失败写 reflections。"""
+    """任务结束后按层沉淀。收尾写 L2；整段任务压成一条 L3 事实，元素可缺。"""
     if status and status not in ("completed", "failed", "timeout"):
         return {}
     if not (prompt or "").strip() and not (output or "").strip() and not (error or "").strip():
@@ -459,7 +459,7 @@ async def distill_from_task(
             )
             created["procedural"] = await _upsert_entry(
                 kind="playbook",
-                layer="L3",
+                layer="L2",
                 facet="procedural",
                 source_type="task",
                 source_id=f"{task_id}:playbook",
@@ -506,6 +506,32 @@ async def distill_from_task(
             workspace_id=workspace_id,
             tags=ref_tags,
             payload=incident_payload,
+        )
+
+    from app.core.knowledge_session_mine import extract_instance_facts
+
+    for fact in extract_instance_facts(f"{prompt}\n{output}\n{error}"):
+        fact_tags = namespaced_tags(src="task", facet="facts", topic=topic)
+        created["fact"] = await _upsert_entry(
+            kind="shared_fact",
+            layer="L3",
+            facet="facts",
+            source_type="task",
+            source_id=f"{task_id}:fact",
+            title=fact["title"],
+            content=fact["summary"],
+            agent_id=agent_id,
+            runtime=runtime,
+            session_id=session_id,
+            status=status,
+            workspace_id=workspace_id,
+            tags=fact_tags,
+            payload={**fact["payload"], "task_id": task_id, "session_id": session_id},
+        )
+        logger.info(
+            "task instance fact task=%s elements=%s",
+            task_id,
+            ",".join((fact.get("payload") or {}).get("elements") or {}),
         )
 
     preference = find_preference(f"{prompt}\n{output}\n{error}")
@@ -689,6 +715,9 @@ async def delete_entry(entry_id: str) -> bool:
             return False
         await session.delete(rec)
         await session.commit()
+    from app.core.knowledge_sync import remember_tombstone
+
+    remember_tombstone(entry_id)
     logger.info("knowledge entry deleted id=%s", entry_id)
     return True
 

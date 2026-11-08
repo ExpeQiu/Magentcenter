@@ -21,7 +21,7 @@ from app.models.db import KnowledgeRecord, create_tables, get_session_factory, i
 
 
 def test_kind_maps_to_layer():
-    assert kind_to_layer("playbook") == ("L3", "procedural")
+    assert kind_to_layer("playbook") == ("L2", "procedural")
     assert kind_to_layer("precedent") == ("L2", "experiences")
     assert kind_to_layer("incident") == ("L2", "reflections")
     assert kind_to_layer("archive") == ("notes", "notes")
@@ -89,7 +89,7 @@ def test_layer_weight_and_notes_hidden(tmp_path: Path):
         async with factory() as session:
             rec = await session.get(KnowledgeRecord, "old-1")
             assert rec is not None
-            assert rec.layer == "L3"
+            assert rec.layer == "L2"
             assert rec.facet == "procedural"
 
     asyncio.run(run())

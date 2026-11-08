@@ -31,7 +31,7 @@ export const MODE_LABEL: Record<EndpointMode, string> = {
 export const CLOUD_TERMINAL_LABEL = "云端";
 
 const NAV_BY_MODE: Record<EndpointMode, NavKey[]> = {
-  cloud: ["super", "tasks", "workItems", "attention", "fleet", "system"],
+  cloud: ["super", "tasks", "workItems", "attention", "knowledge", "fleet", "system"],
   pc: [
     "super",
     "kanban",
@@ -49,8 +49,8 @@ const NAV_BY_MODE: Record<EndpointMode, NavKey[]> = {
     "knowledge",
     "outputs",
   ],
-  hardware: ["super", "tasks", "workItems", "attention", "agents", "fleet", "system"],
-  voice: ["super", "sessions"],
+  hardware: ["super", "tasks", "workItems", "attention", "agents", "knowledge", "fleet", "system"],
+  voice: ["super", "sessions", "knowledge"],
 };
 
 export function isEndpointMode(value: string): value is EndpointMode {
@@ -112,10 +112,24 @@ export function reconcileEndpoint(
   deviceId: string
 ): { mode: EndpointMode; deviceId: string } {
   if (mode === "cloud") return { mode: "cloud", deviceId: "" };
-  const group = nodesForMode(nodes, mode);
-  if (deviceId && group.some((node) => node.id === deviceId)) return { mode, deviceId };
-  if (group.length) return { mode, deviceId: preferredDeviceId(nodes, mode, "") };
-  return { mode, deviceId: "" };
+  const group = nodesForMode(nodes, "pc");
+  if (deviceId && group.some((node) => node.id === deviceId && node.self)) {
+    return { mode: "pc", deviceId };
+  }
+  const self = group.find((node) => node.self);
+  return { mode: "pc", deviceId: self?.id || "" };
+}
+
+/** 云端控制台只停留在云端。本机控制台可以回到自己的 PC，不能进入其他端的界面。 */
+export function canAdoptMode(home: EndpointMode, mode: EndpointMode): boolean {
+  if (mode === "cloud") return true;
+  if (home === "cloud") return false;
+  return mode === "pc";
+}
+
+export function canAdoptNode(home: EndpointMode, node: { self?: boolean }): boolean {
+  if (home === "cloud") return false;
+  return node.self === true;
 }
 
 export function restoreEndpoint(
@@ -125,21 +139,50 @@ export function restoreEndpoint(
   fallback: EndpointMode = "pc",
   picked = false
 ): { mode: EndpointMode; deviceId: string } {
-  const mode = isEndpointMode(rememberedMode) ? rememberedMode : "";
-  const explicit = picked || (mode !== "" && mode !== "pc" && mode !== fallback);
-  if (explicit && mode) {
-    if (mode === "cloud") return { mode: "cloud", deviceId: "" };
-    if (nodesForMode(nodes, mode).length || mode === "pc") {
-      return { mode, deviceId: preferredDeviceId(nodes, mode, rememberedId) };
-    }
-  }
   if (fallback === "cloud") return { mode: "cloud", deviceId: "" };
-  return { mode: "pc", deviceId: preferredDeviceId(nodes, "pc", rememberedId) };
+  const mode = isEndpointMode(rememberedMode) ? rememberedMode : "";
+  if (picked && mode === "cloud") return { mode: "cloud", deviceId: "" };
+  return reconcileEndpoint(nodes, "pc", rememberedId);
 }
 
 export function routeAllowed(pathname: string, hrefs: string[]): boolean {
   return hrefs.some((href) => {
-    if (href === "/") return pathname === "/";
-    return pathname === href || pathname.startsWith(`${href}/`);
+    if (href === "/") return pathname === "/" || pathname === "";
+    const base = href.replace(/\/$/, "");
+    const path = pathname.replace(/\/$/, "") || "/";
+    if (base === "/") return path === "/";
+    return path === base || path.startsWith(`${base}/`);
   });
+}
+
+/** 当前模式进不了这个地址时，落到侧栏里第一个控制台页，而不是超级AI首页。 */
+export function guardedRedirect(mode: EndpointMode, pathname: string, hrefs: string[]): string | null {
+  if (mode === "pc") return null;
+  if (routeAllowed(pathname, hrefs)) return null;
+  const next = hrefs.find((href) => {
+    const base = href.replace(/\/$/, "");
+    return base !== "" && base !== "/";
+  });
+  if (!next) return null;
+  const path = pathname.replace(/\/$/, "") || "/";
+  const base = next.replace(/\/$/, "");
+  if (path === base) return null;
+  return next;
+}
+
+/** 上次在控制台选定的服务端。同一浏览器里后写入的已选模式优先。 */
+export function storedEndpointMode(): EndpointMode | null {
+  if (typeof sessionStorage === "undefined") return null;
+  let picked: EndpointMode | null = null;
+  let any: EndpointMode | null = null;
+  for (let i = 0; i < sessionStorage.length; i += 1) {
+    const key = sessionStorage.key(i) || "";
+    if (!key.startsWith("agentcenter.endpointMode.")) continue;
+    const mode = sessionStorage.getItem(key) || "";
+    if (!isEndpointMode(mode)) continue;
+    any = mode;
+    const scope = key.slice("agentcenter.endpointMode.".length);
+    if (sessionStorage.getItem(`agentcenter.endpointPicked.${scope}`) === "1") picked = mode;
+  }
+  return picked || any;
 }

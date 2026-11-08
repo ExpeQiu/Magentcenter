@@ -15,9 +15,9 @@ import { ContentPathEditor } from "@/components/settings/content-path-editor";
 
 const LAYER_OPTIONS: { value: string; label: string }[] = [
   { value: "L2,L3,L1", label: "三层（默认）" },
-  { value: "L2", label: "L2 模式与决策" },
-  { value: "L3", label: "L3 流程与工具" },
-  { value: "L1", label: "L1 事实" },
+  { value: "L2", label: "L2 判断与做法" },
+  { value: "L3", label: "L3 实例与事实" },
+  { value: "L1", label: "L1 本体" },
   { value: "notes", label: "notes 日志" },
 ];
 
@@ -36,11 +36,10 @@ export function KnowledgePage({
   const [searching, setSearching] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [provider, setProvider] = useState("");
+  const [place, setPlace] = useState("");
   const [msg, setMsg] = useState(
     initialHits.length ? `最近 ${initialHits.length} 条卡片` : ""
   );
-  const [factTitle, setFactTitle] = useState("");
-  const [factBody, setFactBody] = useState("");
   const [preview, setPreview] = useState("");
   const [selected, setSelected] = useState<KnowledgeHit | null>(null);
   const router = useRouter();
@@ -77,6 +76,14 @@ export function KnowledgePage({
       .then((s) => {
         const emb = s.embedding || {};
         setProvider(`${emb.provider || "hash"} / ${emb.model || "—"}`);
+        const located =
+          s.home === "cloud"
+            ? "集中在这台云端"
+            : s.sync === "linked"
+              ? "与云端双向同步"
+              : "本机副本，连上云端后同步";
+        setPlace(located);
+        console.info("[knowledge] home=%s sync=%s", s.home || "-", s.sync || "-");
       })
       .catch(console.error);
   }, []);
@@ -173,32 +180,6 @@ export function KnowledgePage({
     }
   };
 
-  const createSharedFact = async () => {
-    if (!factTitle.trim() || !factBody.trim()) {
-      setMsg("请填写共享事实标题与正文");
-      return;
-    }
-    try {
-      await api.knowledgeCreateEntry({
-        kind: "shared_fact",
-        layer: "L1",
-        facet: "semantic",
-        title: factTitle.trim(),
-        summary: factBody.trim().slice(0, 500),
-        workspace_id: workspaceId || "",
-        tags: ["src:manual", "type:semantic", "status:active"],
-        payload: { body: factBody.trim() },
-      });
-      setFactTitle("");
-      setFactBody("");
-      setMsg("已创建共享事实");
-      if (q.trim()) await search();
-      else await listRecent();
-    } catch {
-      setMsg("创建共享事实失败");
-    }
-  };
-
   const openHit = (h: KnowledgeHit) => {
     console.info("[knowledge] open detail id=%s layer=%s facet=%s", h.id, h.layer, h.facet);
     setSelected(h);
@@ -236,8 +217,8 @@ export function KnowledgePage({
         title="知识库"
         description={
           provider
-            ? `Personal Wiki · L2×3 / L3×1.2 / L1×1 · 向量 ${provider}`
-            : "三层知识库：决策、流程、事实。日志默认不召回"
+            ? `${place || "个人知识库"} · L2×3 / L1×1 / L3×1 · 向量 ${provider}`
+            : place || "L1 本体，L2 判断与做法，L3 实例。日志默认不召回"
         }
         actions={
           <div className="flex flex-wrap gap-2">
@@ -323,31 +304,6 @@ export function KnowledgePage({
           {searching ? "加载中…" : q.trim() ? "检索" : "刷新"}
         </button>
       </form>
-
-      <div className="mb-6 rounded-xl border border-slate-800 bg-slate-900/40 p-4">
-        <p className="mb-2 text-xs text-slate-500">新增跨栈共享事实（Shared Fact）</p>
-        <div className="flex flex-wrap gap-2">
-          <input
-            value={factTitle}
-            onChange={(e) => setFactTitle(e.target.value)}
-            placeholder="标题，如 HTML 报告归档约定"
-            className="min-w-[200px] flex-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
-          />
-          <input
-            value={factBody}
-            onChange={(e) => setFactBody(e.target.value)}
-            placeholder="约定正文"
-            className="min-w-[240px] flex-[2] rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm"
-          />
-          <button
-            type="button"
-            onClick={createSharedFact}
-            className="rounded-lg border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800"
-          >
-            保存
-          </button>
-        </div>
-      </div>
 
       {msg && <p className="mb-3 text-xs text-slate-500">{msg}</p>}
       {loadError && (

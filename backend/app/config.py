@@ -76,8 +76,8 @@ class Settings(BaseSettings):
     # 任务创建前自动检索注入；任务完成后蒸馏卡片
     knowledge_inject_enabled: bool = True
     knowledge_inject_top_k: int = 3
-    # L2,L3,L1
-    knowledge_layer_weights: str = "3.0,1.2,1.0"
+    # L2,L3,L1。实例不高于本体。
+    knowledge_layer_weights: str = "3.0,1.0,1.0"
 
     # Personal Wiki 与技能仓。控制台可改，改动写在 data/content_roots.json。
     knowledge_wiki_dir: str = DEFAULT_WIKI_DIR

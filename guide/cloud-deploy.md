@@ -10,7 +10,9 @@
 
 - `DEPLOY_PROFILE=cloud`，`execution_slots=0`，`LOCAL_EXECUTOR_SCAN=off`
 - 不扫描、不运行本机 OpenClaw / Hermes；OpenClaw/Hermes「不可用」是预期
-- 不挂知识库、技能正文、输出物、小队、Autopilot、Kanban、Tauri
+- 个人知识库集中在云端 `data/personalwiki` 与云端数据库；其他端查询并双向同步
+- 每天 03:20 由 `agentcenter-knowledge-sync.timer` 与 `https://github.com/ExpeQiu/personal-wiki.git` 双向同步；`KNOWLEDGE_GIT_TOKEN` 放在云端 `.env`
+- 不挂技能正文、输出物、小队、Autopilot、Kanban、Tauri
 - 执行一律走已登记的 `full` / `edge` / 独立 `cloud-worker`（本轮可不部署 worker）
 - `scripts/sync-waytoai.sh` **不是**云端注册流程；禁止把 WaytoAI 镜像写入云端 `content_roots.json`
 
@@ -30,7 +32,7 @@
 
 必填环境：`DEPLOY_PROFILE=cloud`、`LOCAL_EXECUTOR_SCAN=off`、`FLEET_ENROLL_TOKEN`；超级AI Key 按需（Mock 验收可 `AI_MOCK_MODE=true`）。
 
-禁止：个人 iCloud / Mac 绝对路径、非空知识库/技能/输出物根。
+禁止：个人 iCloud / Mac 绝对路径、把 WaytoAI 写成知识库根。云端知识库只用数据目录里的 `personalwiki`。技能和输出物根保持为空。
 
 ## 3. 脚本
 

@@ -104,7 +104,7 @@ fleet-edge（plugin / webhook）
 
 详见 [knowledge.md](./knowledge.md)，决策见 ADR-003。
 
-- **三层**：L2 模式与决策 ×3.0、L3 流程与工具 ×1.2、L1 事实 ×1.0；`notes` 默认不召回。子目录对齐 Personal Wiki v1.0
+- **三层**：L2 判断与做法 ×3.0、L1 本体 ×1.0、L3 实例与事实 ×1.0；`notes` 默认不召回
 - **路由**：写入和召回走同一张表；旧 `playbook` 等 kind 仍可读并映射
 - **任务五步**：高风险门禁、软召回、打标、复盘、跨源查询。自动召回只对高风险
 - **划界**：运行时 `MEMORY.md` / Skill 正文 / Outputs 不进中心检索
@@ -117,7 +117,7 @@ fleet-edge（plugin / webhook）
 - **正文**：仍在 OpenClaw / Hermes 技能目录，中心扫描、安装、下线
 - **五段引擎**：捕获 → 提炼 → 验证 → 存储 → 检索。显式「做成技能」才提炼；任务成功只写入 `_captured`
 - **调用**：只有 `verified` 注入下次任务。决策类 ×3.0，流程类 ×1.2。失败三次进 `_archive`
-- **账本**：SQLite 只存触发词、状态、来源、用量；与 Wiki L3 `tools` 互相留指针
+- **账本**：SQLite 只存触发词、状态、来源、用量；与 Wiki L2 `tools` 互相留指针
 
 ## 多端调度
 
@@ -198,11 +198,11 @@ fleet-edge（plugin / webhook）
 
 `DEPLOY_PROFILE=cloud` 只跑协调器。执行槽位为 0，不扫描本机 OpenClaw / Hermes，能力声明只有 `conversation.text`。
 
-云上保留：超级AI 全局入口、云端任务、设备名册与登记、跨端路由、可靠消息、四类身份、审计、协调器健康。控制台对应超级AI、云端任务、多端、信息链、协调器状态。
+云上保留：超级AI 全局入口、云端任务、个人知识库、设备名册与登记、跨端路由、可靠消息、四类身份、审计、协调器健康。控制台对应超级AI、云端任务、知识库、多端、信息链、协调器状态。
 
-本机完整版（`full`）才有：执行器、知识库、技能正文、输出物、小队、Autopilot、Kanban、本机会话、Gateway/Cron、桌面。上文「扫描协调器上的 OpenClaw / Hermes 并由协调器本机执行」只属于 `full`。
+本机完整版（`full`）才有：执行器、技能正文、输出物、小队、Autopilot、Kanban、本机会话、Gateway/Cron、桌面。知识库以云端为准，其他端查询并双向同步。上文「扫描协调器上的 OpenClaw / Hermes 并由协调器本机执行」只属于 `full`。
 
-云端数据在服务器本地盘。个人目录不挂载，WaytoAI 全量同步不进入云端注册流程。执行走远端节点或独立 `cloud-worker`，不以协调器内开槽为默认。
+云端数据在服务器本地盘，个人知识库在 `data/personalwiki`。不挂载本机 iCloud，WaytoAI 全量同步不进入云端注册流程。执行走远端节点或独立 `cloud-worker`，不以协调器内开槽为默认。
 
 ## 多端自治
 

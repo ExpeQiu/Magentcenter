@@ -30,7 +30,7 @@ function modeLabel(mode: FleetNode["mode"]) {
 
 export function FleetPage() {
   const { workspaceId, workspace } = useWorkspace();
-  const { nodes, selected, mode, error, select, refresh } = useTerminal();
+  const { nodes, mode, error, refresh } = useTerminal();
   const [scan, setScan] = useState<FleetScan | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState("");
@@ -157,7 +157,6 @@ export function FleetPage() {
       );
       setMsg(`已绑定 ${node.name} · ${node.agents.length} 个智能体`);
       setPicked((prev) => ({ ...prev, [node.id]: node.agents.map(agentKey) }));
-      select(node.id);
       refresh();
     } catch (err) {
       console.error(err);
@@ -180,8 +179,7 @@ export function FleetPage() {
         })
       );
       setMsg(`已绑定 ${saved.name} · ${saved.agents.length} 个智能体`);
-      setPicked((prev) => ({ ...prev, [node.id]: saved.agents.map(agentKey) }));
-      select(saved.id);
+      setPicked((prev) => ({ ...prev, [saved.id]: saved.agents.map(agentKey) }));
       refresh();
     } catch (err) {
       console.error(err);
@@ -217,9 +215,8 @@ export function FleetPage() {
         scan,
         localPicked,
         picked,
-        preferId: selected?.id,
       }),
-    [link, nodes, scan, localPicked, picked, selected?.id]
+    [link, nodes, scan, localPicked, picked]
   );
 
   useEffect(() => {
@@ -238,8 +235,7 @@ export function FleetPage() {
 
   const choose = (item: FleetGraphItem) => {
     setGraphId(item.id);
-    if (item.kind === "device" && nodes.some((node) => node.id === item.id)) select(item.id);
-    console.info("fleet graph select id=%s kind=%s label=%s", item.id, item.kind, item.label);
+    console.info("fleet inspect id=%s kind=%s label=%s switch=no", item.id, item.kind, item.label);
   };
 
   const q = query.trim().toLowerCase();
@@ -251,7 +247,7 @@ export function FleetPage() {
     <div>
       <PageHeader
         title="多端"
-        description={`${workspace?.name || "当前团队"} · ${mode === "cloud" ? "云端" : selected?.name || "未选择终端"}。云端在中心，设备和智能体按绑定关系展开。分配任务仍在「任务」。`}
+        description={`${workspace?.name || "当前团队"} · 当前端是${mode === "cloud" ? "云端" : "本机"}。点其他端只查看状态和智能体，不切换界面。`}
       />
       {error && <p className="mb-3 text-sm text-rose-300">{error}</p>}
       {msg && <p className="mb-3 text-sm text-slate-300">{msg}</p>}
@@ -332,6 +328,7 @@ export function FleetPage() {
           onUnbind={unbind}
           onOpen={choose}
           toggle={toggle}
+          cloudManage={mode === "cloud"}
         />
       </div>
     </div>
@@ -370,6 +367,7 @@ function FleetInspector({
   onUnbind,
   onOpen,
   toggle,
+  cloudManage,
 }: {
   item: FleetGraphItem | undefined;
   items: FleetGraphItem[];
@@ -389,6 +387,7 @@ function FleetInspector({
   onUnbind: (node: FleetNode) => void;
   onOpen: (item: FleetGraphItem) => void;
   toggle: (list: string[], key: string, on: boolean) => string[];
+  cloudManage: boolean;
 }) {
   const shell = "h-[calc(100svh-14rem)] min-h-[540px] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/40 p-4";
   if (!item || item.kind === "cloud") {
@@ -405,8 +404,8 @@ function FleetInspector({
         {item && capChips(item.capabilities)}
         <p className="mt-4 text-xs text-slate-500">
           {link?.local_cloud
-            ? "点开设备可查看智能体。本协调器上的终端可在「任务」里分配。"
-            : "点开设备查看智能体。其他端的任务请到云端控制台分配。"}
+            ? "点开设备查看状态和智能体，不会切换当前端。"
+            : "点开其他端查看状态和智能体。解绑只在云端控制台操作。"}
         </p>
         <ul className="mt-3 space-y-2">
           {devices.length === 0 && <li className="text-sm text-slate-500">还没有设备。</li>}
@@ -456,7 +455,7 @@ function FleetInspector({
             {parent.label}
           </button>
         )}
-        {node && (
+        {node && (item.local || cloudManage) && (
           <label className="mt-4 flex items-center gap-3 text-sm text-slate-200">
             <input
               type="checkbox"
@@ -483,6 +482,8 @@ function FleetInspector({
   const agents = items.filter((entry) => entry.kind === "agent" && entry.parentId === item.id);
   const usingScan = Boolean(scan && node && scan.node_id === node.id);
   const keys = node ? (usingScan ? localPicked : picked[node.id] || []) : [];
+  const canManage = item.local || cloudManage;
+  const seenAt = node?.last_seen ? node.last_seen.replace("T", " ").slice(0, 19) : "";
 
   return (
     <aside className="flex h-[calc(100svh-14rem)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/40">
@@ -492,6 +493,8 @@ function FleetInspector({
             <p className="text-base font-semibold text-slate-100">{item.label}</p>
             <p className="mt-1 text-xs text-slate-500">
               {item.hostname || item.detail} · {item.local ? "本机" : "其他端"}
+              {node ? ` · ${modeLabel(node.mode)}` : ""}
+              {node?.platform ? ` · ${node.platform}` : ""}
             </p>
           </div>
           <div className="text-right text-xs">
@@ -505,22 +508,19 @@ function FleetInspector({
           </div>
         </div>
         {capChips(item.capabilities)}
-        {node && (node.queued_count > 0 || node.running_count > 0) && (
+        {node && (
           <p className="mt-2 text-xs text-slate-500">
             排队 {node.queued_count} · 执行 {node.running_count}
+            {seenAt ? ` · 最近 ${seenAt}` : ""}
           </p>
         )}
-        {!node && (
-          <p className="mt-3 text-xs text-slate-500">
-            {link?.local_cloud
-              ? "这台终端已在本协调器上，可在「任务」里分配。"
-              : "这些资源在云端。要分配任务，请到云端控制台。"}
-          </p>
+        {!canManage && (
+          <p className="mt-3 text-xs text-slate-500">这里只查看。解绑和其他端管理在云端控制台进行。</p>
         )}
         <p className="mb-2 mt-4 text-sm font-medium text-slate-200">智能体 · {agents.length}</p>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
-      {node && (
+      {canManage && node && (
         <p className="mb-2 text-xs text-slate-500">勾选后绑定。图谱里实心点是已选，空心点是未选。</p>
       )}
       {agents.length === 0 ? (
@@ -529,7 +529,7 @@ function FleetInspector({
         <ul className="space-y-1.5">
           {agents.map((agent) => (
             <li key={agent.id} className="flex items-center gap-3 text-sm">
-              {node && (
+              {canManage && node && (
                 <input
                   type="checkbox"
                   checked={keys.includes(agent.agentKey)}
@@ -551,15 +551,21 @@ function FleetInspector({
                 onClick={() => onOpen(agent)}
                 className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
               >
-                <span className="truncate text-slate-200">{agent.label}</span>
-                <span className="shrink-0 text-xs text-slate-500">{agent.runtime}</span>
+                <span className="min-w-0">
+                  <span className="block truncate text-slate-200">{agent.label}</span>
+                  <span className="block truncate text-xs text-slate-500">
+                    {agent.runtime}
+                    {agent.model ? ` · ${agent.model}` : ""}
+                    {agent.bound ? " · 已绑定" : " · 未绑定"}
+                  </span>
+                </span>
               </button>
             </li>
           ))}
         </ul>
       )}
       </div>
-      {node && (
+      {canManage && node && (
         <div className="shrink-0 space-y-3 border-t border-slate-800 p-4">
           {usingScan && (
             <label className="block text-xs text-slate-400">
@@ -572,14 +578,16 @@ function FleetInspector({
             </label>
           )}
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onScan}
-              disabled={scanning}
-              className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 disabled:opacity-50"
-            >
-              {scanning ? "扫描中" : "扫描本机"}
-            </button>
+            {item.local && (
+              <button
+                type="button"
+                onClick={onScan}
+                disabled={scanning}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 disabled:opacity-50"
+              >
+                {scanning ? "扫描中" : "扫描本机"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => (usingScan ? onBindLocal() : onBindNode(node))}

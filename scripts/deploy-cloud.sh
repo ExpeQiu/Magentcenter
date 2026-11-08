@@ -82,9 +82,13 @@ log "rsync guide"
 log "rsync frontend out + cloud unit/env example"
 "${SSH[@]}" "$REMOTE" "mkdir -p '$REMOTE_APP/frontend/out' '$REMOTE_APP/scripts/cloud'"
 "${RSYNC[@]}" "$ROOT/frontend/out/" "$REMOTE:$REMOTE_APP/frontend/out/"
+"${SSH[@]}" "$REMOTE" "mkdir -p '$REMOTE_APP/scripts'"
+"${RSYNC[@]}" "$ROOT/scripts/sync-knowledge-github.sh" "$REMOTE:$REMOTE_APP/scripts/"
 "${RSYNC[@]}" \
   "$ROOT/scripts/cloud/env.cloud.example" \
   "$ROOT/scripts/cloud/agentcenter-cloud.service" \
+  "$ROOT/scripts/cloud/agentcenter-knowledge-sync.service" \
+  "$ROOT/scripts/cloud/agentcenter-knowledge-sync.timer" \
   "$REMOTE:$REMOTE_APP/scripts/cloud/"
 
 # --- 远端：迁移旧布局、venv、.env、停旧进程、systemd ---
@@ -99,6 +103,8 @@ LEGACY_ENV="$BASE/.env"
 EXAMPLE="$APP/scripts/cloud/env.cloud.example"
 UNIT_SRC="$APP/scripts/cloud/agentcenter-cloud.service"
 UNIT_DST=/etc/systemd/system/agentcenter-cloud.service
+SYNC_UNIT_SRC="$APP/scripts/cloud/agentcenter-knowledge-sync.service"
+SYNC_TIMER_SRC="$APP/scripts/cloud/agentcenter-knowledge-sync.timer"
 
 cd "$BACKEND"
 NEED_VENV=0
@@ -148,6 +154,12 @@ if grep -q '^LOCAL_EXECUTOR_SCAN=' "$ENV_FILE"; then
 else
   echo 'LOCAL_EXECUTOR_SCAN=off' >> "$ENV_FILE"
 fi
+if ! grep -q '^KNOWLEDGE_GIT_URL=' "$ENV_FILE"; then
+  echo 'KNOWLEDGE_GIT_URL=https://github.com/ExpeQiu/personal-wiki.git' >> "$ENV_FILE"
+fi
+if ! grep -q '^KNOWLEDGE_GIT_TOKEN=' "$ENV_FILE"; then
+  echo 'KNOWLEDGE_GIT_TOKEN=' >> "$ENV_FILE"
+fi
 for key in KNOWLEDGE_WIKI_DIR SKILLS_DIR HERMES_SKILLS_DIR SKILLS_CATALOG_DIR OUTPUTS_VAULT_ROOT OUTPUTS_VAULT_EXTRA; do
   if grep -q "^${key}=" "$ENV_FILE"; then
     sed -i "s|^${key}=.*|${key}=|" "$ENV_FILE"
@@ -193,9 +205,20 @@ if ss -lntp 2>/dev/null | grep -q ':8080'; then
 fi
 
 install -m 644 "$UNIT_SRC" "$UNIT_DST"
+install -m 644 "$SYNC_UNIT_SRC" /etc/systemd/system/agentcenter-knowledge-sync.service
+install -m 644 "$SYNC_TIMER_SRC" /etc/systemd/system/agentcenter-knowledge-sync.timer
+chmod 755 "$APP/scripts/sync-knowledge-github.sh"
+if ! command -v git >/dev/null 2>&1; then
+  echo "[remote] installing git"
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq && apt-get install -y git || echo "[remote] WARN git install failed"
+  fi
+fi
 systemctl daemon-reload
 systemctl enable agentcenter-cloud.service
+systemctl enable agentcenter-knowledge-sync.timer
 systemctl restart agentcenter-cloud.service
+systemctl restart agentcenter-knowledge-sync.timer
 
 for i in $(seq 1 40); do
   if ! systemctl is-active agentcenter-cloud.service >/dev/null 2>&1; then

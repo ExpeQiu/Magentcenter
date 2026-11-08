@@ -70,7 +70,7 @@ cp .env.example .env
 - 已绑定端可以 `POST /api/fleet/call` 调用另一台设备上的智能体。绑定列表中的第一个是主智能体。
 - 设备有公网地址时：`fleet-edge --mode webhook --webhook-url http://设备:8766/fleet`。签名头 `X-Fleet-Timestamp`、`X-Fleet-Signature`。
 
-云端用 `DEPLOY_PROFILE=cloud`，不挂个人目录，也不把 WaytoAI 同步上去。知识库、技能和输出物留在本机完整版。`./scripts/sync-waytoai.sh` 只作为单独的人工镜像，不写入云端 `content_roots.json`。
+云端用 `DEPLOY_PROFILE=cloud`。个人知识库集中在云端 `data/personalwiki`，其他端查询并双向同步。技能和输出物仍留在本机完整版，不把 WaytoAI 写进云端 `content_roots.json`。`./scripts/sync-waytoai.sh` 只作为单独的人工镜像。
 
 ## 主要 API
 

@@ -22,8 +22,11 @@ from app.core.knowledge import (
     upsert_artifact_ref,
 )
 from app.core.knowledge_session_mine import mine_recent_sessions
+from app.core.knowledge_sync import accept_remote, cloud_json, sync_label, sync_once
 from app.core.knowledge_vault_mine import mine_vault_docs
+from app.core.content_roots import wiki_dir
 from app.core.text_embed import embedder_status
+from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +59,13 @@ class MineVaultRequest(BaseModel):
 
 @router.get("/status")
 async def knowledge_status():
+    profile = get_settings().normalized_profile()
     return {
         "status": "ok",
         "embedding": embedder_status(),
+        "home": "cloud" if profile == "cloud" else "node",
+        "sync": sync_label(),
+        "wiki_dir": wiki_dir(),
         "kinds": [
             "playbook",
             "precedent",
@@ -89,6 +96,23 @@ async def knowledge_search(
     layers = [x.strip() for x in (layer or "").split(",") if x.strip()] or None
     if layers and "notes" in layers:
         include_archive = True
+    remote = await cloud_json(
+        "GET",
+        "/api/knowledge/search",
+        params={
+            "q": q,
+            "limit": limit,
+            "runtime": runtime,
+            "workspace_id": workspace_id,
+            "kind": kind,
+            "layer": layer,
+            "mode": mode,
+            "include_archive": include_archive,
+        },
+    )
+    if isinstance(remote, list):
+        logger.info("knowledge search from cloud q=%r hits=%d", q[:80], len(remote))
+        return remote
     hits = await search_knowledge(
         q,
         limit=limit,
@@ -117,6 +141,20 @@ async def knowledge_list(
     workspace_id: str | None = None,
     runtime: str | None = None,
 ):
+    remote = await cloud_json(
+        "GET",
+        "/api/knowledge/entries",
+        params={
+            "limit": limit,
+            "kind": kind,
+            "layer": layer,
+            "workspace_id": workspace_id,
+            "runtime": runtime,
+        },
+    )
+    if isinstance(remote, list):
+        logger.info("knowledge list from cloud hits=%d", len(remote))
+        return remote
     return await list_entries(
         limit=limit,
         kind=kind,
@@ -128,6 +166,9 @@ async def knowledge_list(
 
 @router.get("/entries/{entry_id}", response_model=KnowledgeHit)
 async def knowledge_get(entry_id: str = Path(...)):
+    remote = await cloud_json("GET", f"/api/knowledge/entries/{entry_id}")
+    if isinstance(remote, dict) and remote.get("id"):
+        return remote
     if entry_id.startswith("wiki:"):
         from app.core.wiki_files import get_wiki_hit
 
@@ -143,6 +184,10 @@ async def knowledge_get(entry_id: str = Path(...)):
 
 @router.post("/entries", response_model=KnowledgeHit, status_code=201)
 async def knowledge_create(req: KnowledgeEntryCreate):
+    remote = await cloud_json("POST", "/api/knowledge/entries", body=req.model_dump())
+    if isinstance(remote, dict) and remote.get("id"):
+        logger.info("knowledge create on cloud id=%s", remote.get("id"))
+        return remote
     try:
         return await create_entry(req)
     except ValueError as e:
@@ -151,6 +196,11 @@ async def knowledge_create(req: KnowledgeEntryCreate):
 
 @router.delete("/entries/{entry_id}")
 async def knowledge_delete(entry_id: str = Path(...)):
+    remote = await cloud_json("DELETE", f"/api/knowledge/entries/{entry_id}")
+    if isinstance(remote, dict) and remote.get("status") == "ok":
+        await delete_entry(entry_id)
+        logger.info("knowledge delete on cloud id=%s", entry_id)
+        return remote
     ok = await delete_entry(entry_id)
     if not ok:
         raise HTTPException(status_code=404, detail="entry not found")
@@ -189,6 +239,31 @@ async def knowledge_inject_preview(
         for_ops=for_ops,
     )
     return InjectPreviewResponse(block=block, hits=hits)
+
+
+class KnowledgeSyncBody(BaseModel):
+    entries: list[dict] = Field(default_factory=list)
+    tombstones: list[dict] = Field(default_factory=list)
+    files: list[dict] = Field(default_factory=list)
+
+
+@router.post("/sync")
+async def knowledge_sync(body: KnowledgeSyncBody):
+    """其他端把卡片和 Markdown 交到云端，再取回合并后的云端副本。"""
+    result = await accept_remote(body.model_dump())
+    logger.info(
+        "api knowledge sync entries=%d files=%d",
+        len(result.get("entries") or []),
+        len(result.get("files") or []),
+    )
+    return result
+
+
+@router.post("/sync/run")
+async def knowledge_sync_run():
+    result = await sync_once()
+    logger.info("api knowledge sync run status=%s", result.get("status"))
+    return result
 
 
 @router.post("/backfill")

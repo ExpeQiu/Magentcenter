@@ -12,9 +12,11 @@ import {
   MODE_LABEL,
   MODE_ORDER,
   allowsCreateTask,
+  canAdoptMode,
+  canAdoptNode,
   navKeysForMode,
   nodesForMode,
-  routeAllowed,
+  guardedRedirect,
   type NavKey,
 } from "@/lib/endpoint-mode";
 
@@ -28,7 +30,7 @@ export function Sidebar({ healthLabel, onNavigate }: SidebarProps) {
   const router = useRouter();
   const { slug } = useWorkspace();
   const { openCreateTask } = useModal();
-  const { nodes, selected, mode, ready, select, selectMode } = useTerminal();
+  const { nodes, selected, mode, homeMode, ready, select, selectMode } = useTerminal();
   const [open, setOpen] = useState(false);
 
   const nav = useMemo(() => {
@@ -52,16 +54,15 @@ export function Sidebar({ healthLabel, onNavigate }: SidebarProps) {
     };
     return navKeysForMode(mode).map((key) => catalog[key]);
   }, [slug, mode]);
-  const home = nav[0]?.href || "/";
   const allowed = nav.map((item) => item.href).join("\n");
 
   useEffect(() => {
-    if (!ready || mode === "pc") return;
-    const hrefs = allowed.split("\n");
-    if (routeAllowed(pathname, hrefs)) return;
-    if (home === pathname) return;
-    router.push(home);
-  }, [ready, mode, pathname, home, allowed, router]);
+    if (!ready) return;
+    const next = guardedRedirect(mode, pathname, allowed.split("\n"));
+    if (!next) return;
+    console.info("endpoint redirect from=%s to=%s mode=%s", pathname, next, mode);
+    router.push(next);
+  }, [ready, mode, pathname, allowed, router]);
 
   const title = mode === "cloud" ? CLOUD_TERMINAL_LABEL : selected?.name || "未选择";
 
@@ -83,20 +84,25 @@ export function Sidebar({ healthLabel, onNavigate }: SidebarProps) {
             {MODE_ORDER.map((item) => {
               const group = nodesForMode(nodes, item);
               const active = item === mode;
+              const adoptable = canAdoptMode(homeMode, item);
               return (
                 <div key={item} className="border-b border-slate-800 last:border-b-0">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      selectMode(item);
-                      setOpen(false);
-                    }}
-                    className={`block w-full px-3 py-2 text-left text-sm ${
-                      active ? "bg-indigo-500/15 text-indigo-200" : "text-slate-200 hover:bg-slate-800"
-                    }`}
-                  >
-                    {MODE_LABEL[item]}
-                  </button>
+                  {adoptable ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        selectMode(item);
+                        setOpen(false);
+                      }}
+                      className={`block w-full px-3 py-2 text-left text-sm ${
+                        active ? "bg-indigo-500/15 text-indigo-200" : "text-slate-200 hover:bg-slate-800"
+                      }`}
+                    >
+                      {MODE_LABEL[item]}
+                    </button>
+                  ) : (
+                    <p className="px-3 py-2 text-sm text-slate-500">{MODE_LABEL[item]}</p>
+                  )}
                   {item === "cloud" ? (
                     <button
                       type="button"
@@ -114,31 +120,49 @@ export function Sidebar({ healthLabel, onNavigate }: SidebarProps) {
                   ) : group.length === 0 ? (
                     <p className="px-3 pb-2 text-xs text-slate-500">还没有设备</p>
                   ) : (
-                    group.map((node) => (
-                      <button
-                        key={node.id}
-                        type="button"
-                        onClick={() => {
-                          select(node.id);
-                          setOpen(false);
-                        }}
-                        className={`block w-full px-3 py-1.5 text-left text-sm ${
-                          node.id === selected?.id && active
-                            ? "text-indigo-200"
-                            : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                        }`}
-                      >
-                        {node.name}
-                        <span className="ml-2 text-xs text-slate-500">
-                          {node.online ? "在线" : "离线"}
-                          {node.bound ? "" : " · 待绑定"}
-                        </span>
-                      </button>
-                    ))
+                    group.map((node) => {
+                      const own = canAdoptNode(homeMode, node);
+                      const status = (
+                        <>
+                          {node.name}
+                          <span className="ml-2 text-xs text-slate-500">
+                            {node.online ? "在线" : "离线"}
+                            {node.bound ? "" : " · 待绑定"}
+                          </span>
+                        </>
+                      );
+                      if (!own) {
+                        return (
+                          <p key={node.id} className="px-3 py-1.5 text-sm text-slate-500">
+                            {status}
+                          </p>
+                        );
+                      }
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          onClick={() => {
+                            select(node.id);
+                            setOpen(false);
+                          }}
+                          className={`block w-full px-3 py-1.5 text-left text-sm ${
+                            node.id === selected?.id && active
+                              ? "text-indigo-200"
+                              : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                          }`}
+                        >
+                          {status}
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               );
             })}
+            <p className="px-3 py-2 text-[11px] leading-4 text-slate-500">
+              其他端不在这里切换。到多端页查看状态、智能体和解绑。
+            </p>
           </div>
         )}
       </div>

@@ -13,6 +13,8 @@ import {
 import { api } from "@/lib/api";
 import { useWorkspace } from "@/lib/context/workspace-context";
 import {
+  canAdoptMode,
+  canAdoptNode,
   defaultEndpointMode,
   isEndpointMode,
   modeOfNode,
@@ -134,6 +136,7 @@ interface TerminalContextValue {
   selectedId: string;
   selected: FleetNode | null;
   mode: EndpointMode;
+  homeMode: EndpointMode;
   ready: boolean;
   error: string;
   select: (id: string) => void;
@@ -203,7 +206,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     const nextFallback = defaultEndpointMode({ port: window.location.port });
     setSelectedId(window.sessionStorage.getItem(storageKey) || "");
     setFallback(nextFallback);
-    setMode(picked && isEndpointMode(storedMode) ? storedMode : nextFallback);
+    const remembered = picked && isEndpointMode(storedMode) ? storedMode : nextFallback;
+    setMode(nextFallback === "cloud" || !canAdoptMode(nextFallback, remembered) ? nextFallback : remembered);
     setReadyKey(storageKey);
     if (nextFallback === "cloud") setProfileReady(true);
     console.info("endpoint fallback=%s port=%s picked=%s", nextFallback, window.location.port || "-", picked);
@@ -268,7 +272,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const select = useCallback(
     (id: string) => {
       const node = nodes.find((item) => item.id === id);
-      const nextMode = node ? modeOfNode(node) : mode;
+      if (!node || !canAdoptNode(fallback, node)) {
+        console.info("endpoint adopt blocked device=%s home=%s", id, fallback);
+        return;
+      }
+      const nextMode = modeOfNode(node);
       setSelectedId(id);
       setMode(nextMode);
       window.sessionStorage.setItem(storageKey, id);
@@ -276,12 +284,21 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       window.sessionStorage.setItem(pickedKey, "1");
       console.info("endpoint mode=%s device=%s", nextMode, id);
     },
-    [nodes, mode, storageKey, modeKey, pickedKey]
+    [nodes, fallback, storageKey, modeKey, pickedKey]
   );
 
   const selectMode = useCallback(
     (next: EndpointMode) => {
-      const deviceId = preferredDeviceId(nodes, next, selectedId);
+      if (!canAdoptMode(fallback, next)) {
+        console.info("endpoint adopt blocked mode=%s home=%s", next, fallback);
+        return;
+      }
+      const selfId = nodes.find((node) => node.self)?.id || "";
+      const deviceId = next === "pc" ? selfId || preferredDeviceId(nodes, next, "") : preferredDeviceId(nodes, next, selectedId);
+      if (next === "pc" && deviceId && !nodes.some((node) => node.id === deviceId && node.self)) {
+        console.info("endpoint adopt blocked mode=pc reason=not-self device=%s", deviceId);
+        return;
+      }
       setMode(next);
       setSelectedId(deviceId);
       window.sessionStorage.setItem(modeKey, next);
@@ -289,7 +306,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
       if (next !== "cloud" && deviceId) window.sessionStorage.setItem(storageKey, deviceId);
       console.info("endpoint mode=%s device=%s", next, deviceId || "-");
     },
-    [nodes, selectedId, storageKey, modeKey, pickedKey]
+    [nodes, selectedId, fallback, storageKey, modeKey, pickedKey]
   );
 
   const selected = nodes.find((node) => node.id === selectedId) || null;
@@ -297,7 +314,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   return (
     <TerminalContext.Provider
-      value={{ nodes, selectedId, selected, mode, ready, error, select, selectMode, refresh }}
+      value={{ nodes, selectedId, selected, mode, homeMode: fallback, ready, error, select, selectMode, refresh }}
     >
       {children}
     </TerminalContext.Provider>

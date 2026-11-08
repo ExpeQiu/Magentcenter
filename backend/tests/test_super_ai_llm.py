@@ -78,6 +78,45 @@ def test_mock_complete_skips_http(monkeypatch):
     assert "超级AI" in decision.text
 
 
+def test_rate_limit_speaks(monkeypatch):
+    class _Resp:
+        status_code = 429
+        text = '{"error":{"type":"rate_limit_error","message":"用量上限"}}'
+
+        def raise_for_status(self):
+            raise llm.httpx.HTTPStatusError("429", request=None, response=self)
+
+        def json(self):
+            return {}
+
+    class _Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return _Resp()
+
+    monkeypatch.setattr(llm, "get_settings", lambda: _Settings())
+    monkeypatch.setattr(
+        llm,
+        "load_provider",
+        lambda: {"base_url": "https://example.test/v1", "model": "m", "api_key": "k"},
+    )
+    monkeypatch.setattr(llm.httpx, "AsyncClient", _Client)
+    decision = asyncio.run(
+        llm.complete(run_id="r429", user_text="你好", history=[], roster=[])
+    )
+    assert decision is not None
+    assert decision.action == "reply"
+    assert "用量" in decision.text
+
+
 def test_empty_reply_still_speaks():
     decision = llm.parse_decision('{"action":"reply","text":""}')
     assert decision.action == "reply"

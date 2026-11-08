@@ -29,6 +29,27 @@ def test_session_claims_keep_decision_and_steps():
     assert "reflections" in facets
 
 
+def test_instance_facts_from_session_and_task_text():
+    from app.core.knowledge_session_mine import extract_instance_facts
+
+    facts = extract_instance_facts(
+        "主人住在宁波。树莓派在书房。今天完成 AgentCenter 的发布。"
+        "项目：personal-wiki 继续同步。"
+    )
+    assert len(facts) == 1
+    elements = facts[0]["payload"]["elements"]
+    assert facts[0]["facet"] == "facts"
+    assert "主人" in elements["person"]
+    assert "宁波" in elements["place"]
+    assert "树莓派" in elements["device"]
+    assert any("今天完成" in item for item in elements["event"])
+    assert "personal-wiki" in elements["project"]
+    sparse = extract_instance_facts("主人今天完成发布。")
+    assert len(sparse) == 1
+    assert "person" in sparse[0]["payload"]["elements"]
+    assert "place" not in sparse[0]["payload"]["elements"]
+
+
 def test_session_claims_skip_chatter():
     from app.core.knowledge_session_mine import extract_claims
 

@@ -79,12 +79,14 @@ def test_cloud_profile_has_no_executors_or_personal_dirs(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(content_roots, "_load", lambda: {})
     monkeypatch.setattr(content_roots, "_personal_defaults", lambda: False)
-    assert content_roots.wiki_dir() == ""
+    wiki = content_roots.wiki_dir()
+    assert wiki.endswith("personalwiki")
+    assert "iCloud" not in wiki and "Mobile Documents" not in wiki
     assert content_roots.skills_dir() == ""
     assert content_roots.outputs_dir() == ""
     snap = content_roots.snapshot()
-    assert snap["knowledge_wiki_dir"] == ""
-    assert snap["knowledge_default"] == ""
+    assert snap["knowledge_wiki_dir"].endswith("personalwiki")
+    assert snap["knowledge_default"].endswith("personalwiki")
     settings = Settings(deploy_profile="cloud", local_executor_scan="auto", ai_mock_mode=True)
     registry = AgentRegistry(settings)
     assert settings.execution_slots() == 0

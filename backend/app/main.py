@@ -130,6 +130,21 @@ async def lifespan(app: FastAPI):
     outbox_task = asyncio.create_task(_pump_outbox())
     app.state.outbox_task = outbox_task
 
+    async def _sync_knowledge() -> None:
+        from app.core.knowledge_sync import sync_once
+
+        while True:
+            try:
+                result = await sync_once()
+                if result.get("status") == "ok":
+                    logger.info("knowledge sync tick cloud=%s", result.get("cloud") or "-")
+            except Exception:
+                logger.exception("knowledge sync tick failed")
+            await asyncio.sleep(60)
+
+    knowledge_task = asyncio.create_task(_sync_knowledge())
+    app.state.knowledge_task = knowledge_task
+
     async def _run_supervisor() -> None:
         from app.core.supervisor import run_once
 
@@ -167,6 +182,7 @@ async def lifespan(app: FastAPI):
     yield
     outbox_task.cancel()
     supervisor_task.cancel()
+    knowledge_task.cancel()
     try:
         await outbox_task
     except asyncio.CancelledError:
@@ -175,6 +191,10 @@ async def lifespan(app: FastAPI):
         await supervisor_task
     except asyncio.CancelledError:
         logger.info("supervisor stopped")
+    try:
+        await knowledge_task
+    except asyncio.CancelledError:
+        logger.info("knowledge sync stopped")
     alert_watcher.stop()
     autopilot_manager.stop()
     logger.info("AgentCenter shutting down")

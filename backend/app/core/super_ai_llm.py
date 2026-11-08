@@ -350,12 +350,21 @@ async def complete(
         return decision
     except Exception as exc:
         elapsed = int((time.perf_counter() - started) * 1000)
+        body = ""
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            body = (exc.response.text or "")[:240]
         logger.warning(
-            "super_ai llm failed run_id=%s model=%s status=%s elapsed_ms=%d err=%s",
+            "super_ai llm failed run_id=%s model=%s status=%s elapsed_ms=%d err=%s body=%s",
             run_id,
             model,
             status or "-",
             elapsed,
             type(exc).__name__,
+            body or "-",
         )
-        return None
+        if status == 429 or "用量" in body or "rate_limit" in body:
+            text = "模型用量到上限了，这会儿不能自由聊天。查进行中的任务、技能、知识库、最近产出，或问系统是否正常，这些仍然可以。"
+        else:
+            text = "模型暂时没接通，过一会儿再试。查任务、技能或系统状态仍然可以直接问。"
+        return Decision(action="reply", text=text)

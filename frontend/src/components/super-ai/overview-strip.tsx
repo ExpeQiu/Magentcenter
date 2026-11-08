@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { useWorkspacePaths } from "@/lib/context/workspace-context";
+import { getLastWorkspaceSlug } from "@/lib/context/workspace-context";
+import { paths } from "@/lib/paths";
 
 interface OverviewData {
   compact: boolean;
@@ -13,7 +14,7 @@ interface OverviewData {
 }
 
 export function OverviewStrip() {
-  const wp = useWorkspacePaths();
+  const attentionHref = paths.workspace(getLastWorkspaceSlug()).attention();
   const [data, setData] = useState<OverviewData | null>(null);
 
   const load = useCallback(() => {
@@ -38,7 +39,7 @@ export function OverviewStrip() {
         一切正常
         {slots ? ` · 槽位 ${slots.active}/${slots.capacity}` : ""}
         {" · "}
-        <Link href={wp.attention()} className="text-slate-300 hover:underline">
+        <Link href={attentionHref} className="text-slate-300 hover:underline">
           待办
         </Link>
       </div>
@@ -57,7 +58,7 @@ export function OverviewStrip() {
               </li>
             ))}
           </ul>
-          <Link href={wp.attention()} className="mt-1 inline-block text-xs text-indigo-300 hover:underline">
+          <Link href={attentionHref} className="mt-1 inline-block text-xs text-indigo-300 hover:underline">
             打开待办
           </Link>
         </div>

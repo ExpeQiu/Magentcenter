@@ -6,6 +6,9 @@ export const DEFAULT_WORKSPACE_SLUG = "cyber";
 
 export const paths = {
   root: (slug = DEFAULT_WORKSPACE_SLUG) => `/${slug}/tasks`,
+  /** 控制台入口。语音对话没有任务页，落到会话，避免侧栏再把人送回首页。 */
+  console: (slug = DEFAULT_WORKSPACE_SLUG, mode?: string) =>
+    mode === "voice" ? `/${slug}/sessions` : `/${slug}/tasks`,
   workspace: (slug: string) => ({
     tasks: () => `/${slug}/tasks`,
     taskDetail: (id: string) => `/${slug}/tasks/detail?id=${enc(id)}`,

@@ -10,6 +10,7 @@ import {
   type SuperAiTurnResponse,
 } from "@/lib/api";
 import { getLastWorkspaceSlug } from "@/lib/context/workspace-context";
+import { storedEndpointMode } from "@/lib/endpoint-mode";
 import { paths } from "@/lib/paths";
 import type { TaskInfo } from "@/lib/types";
 
@@ -113,6 +114,7 @@ function loadThread(): ChatMessage[] {
 
 export function SuperAiPage() {
   const [slug, setSlug] = useState("cyber");
+  const [consoleHref, setConsoleHref] = useState(paths.root("cyber"));
   const [phase, setPhase] = useState<AvatarPhase>("idle");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -136,7 +138,9 @@ export function SuperAiPage() {
   const holdingRef = useRef(false);
 
   useEffect(() => {
-    setSlug(getLastWorkspaceSlug());
+    const nextSlug = getLastWorkspaceSlug();
+    setSlug(nextSlug);
+    setConsoleHref(paths.console(nextSlug, storedEndpointMode() || undefined));
     const local = loadThread();
     setMessages(local);
     try {
@@ -485,7 +489,7 @@ export function SuperAiPage() {
             模型
           </button>
           <Link
-            href={paths.root(slug)}
+            href={consoleHref}
             className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
           >
             控制台

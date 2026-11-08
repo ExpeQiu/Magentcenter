@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of cloud knowledge to GitHub personal-wiki
+
+[Timer]
+OnCalendar=*-*-* 03:20:00
+Persistent=true
+Unit=agentcenter-knowledge-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -120,6 +120,17 @@ export function KnowledgeDetailDrawer({
 
   const p = detail.payload || {};
   const summary = str(p.summary) || detail.snippet || "";
+  const elements =
+    p.elements && typeof p.elements === "object"
+      ? (p.elements as Record<string, unknown>)
+      : null;
+  const elementLabels: Record<string, string> = {
+    person: "人",
+    place: "地点",
+    device: "设备",
+    event: "事件",
+    project: "项目",
+  };
   const steps = Array.isArray(p.steps) ? (p.steps as unknown[]).map(String) : [];
   const body = str(p.body) || str(p.fact) || "";
   const symptom = str(p.symptom);
@@ -199,6 +210,23 @@ export function KnowledgeDetailDrawer({
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm">
+          {elements && (
+            <section>
+              <h3 className="mb-1 text-xs font-medium text-slate-500">事实元素</h3>
+              <ul className="space-y-1 text-slate-300">
+                {Object.entries(elementLabels).map(([key, label]) => {
+                  const value = elements[key];
+                  const text = Array.isArray(value) ? value.map(String).join("、") : str(value);
+                  if (!text) return null;
+                  return (
+                    <li key={key}>
+                      {label}：{text}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           {summary && (
             <section>
               <h3 className="mb-1 text-xs font-medium text-slate-500">摘要</h3>

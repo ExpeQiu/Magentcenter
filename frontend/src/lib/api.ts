@@ -625,6 +625,9 @@ export const api = {
     request<{
       status: string;
       embedding: EmbeddingStatus;
+      home?: string;
+      sync?: string;
+      wiki_dir?: string;
       kinds?: string[];
       inject_default_kinds?: string[];
     }>("/api/knowledge/status"),

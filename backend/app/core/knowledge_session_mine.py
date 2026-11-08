@@ -89,7 +89,7 @@ def extract_claims(user_text: str, assistant_text: str) -> list[dict[str, Any]]:
         claims.append(
             {
                 "facet": "procedural",
-                "layer": "L3",
+                "layer": "L2",
                 "kind": "playbook",
                 "title": f"步骤 · {title_src}",
                 "summary": "；".join(steps[:4]),
@@ -115,7 +115,79 @@ def extract_claims(user_text: str, assistant_text: str) -> list[dict[str, Any]]:
                     },
                 }
             )
+    claims.extend(extract_instance_facts(blob))
     return claims
+
+
+_PERSON_ROLE = ("主人", "儿子", "老婆", "妈妈", "爸爸", "同事")
+_PERSON_NAME = re.compile(r"(?:主人|儿子|老婆|妈妈|爸爸|同事)(?:是|叫|名为|的名字是)\s*([^，。；\n]{1,16})")
+_PLACE = re.compile(r"(?:住在|位于|地址[:：]|在)([^\s，。；\n]{2,20})")
+_DEVICE = re.compile(r"(ESP32|树莓派|Raspberry Pi|MacBook|iPhone|手机|电脑)")
+_EVENT = re.compile(
+    r"((?:\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)|今天|昨天|明天)[^。\n]{0,24}(?:决定|完成|发生|开会|航班|发布|提醒)"
+)
+_PROJECT = re.compile(r"项目[:：]\s*([^\s，。；\n]{2,24})|(AgentCenter|personal-wiki|WaytoAI)")
+_SKIP_VALUE = {"这个", "这里", "那里", "我们", "他们", "一下", "进行"}
+
+
+def _fact_value(raw: str) -> str:
+    text = re.sub(r"\s+", "", raw or "").strip("：:，,。；;、")
+    if not text or text in _SKIP_VALUE or not 2 <= len(text) <= 24:
+        return ""
+    return text
+
+
+_ELEMENT_LABELS = {
+    "person": "人",
+    "place": "地点",
+    "device": "设备",
+    "event": "事件",
+    "project": "项目",
+}
+
+
+def extract_instance_facts(text: str) -> list[dict[str, Any]]:
+    """把一次会话或任务压成一条事实。人、地点、设备、事件、项目可缺。"""
+    blob = text or ""
+    elements: dict[str, list[str]] = {key: [] for key in _ELEMENT_LABELS}
+
+    def add(key: str, value: str) -> None:
+        cleaned = _fact_value(value)
+        if cleaned and cleaned not in elements[key]:
+            elements[key].append(cleaned)
+
+    for role in _PERSON_ROLE:
+        if role in blob:
+            add("person", role)
+    for match in _PERSON_NAME.finditer(blob):
+        add("person", match.group(1))
+    for match in _PLACE.finditer(blob):
+        add("place", match.group(1))
+    for match in _DEVICE.finditer(blob):
+        add("device", match.group(1))
+    for match in _EVENT.finditer(blob):
+        add("event", match.group(0))
+    for match in _PROJECT.finditer(blob):
+        add("project", match.group(1) or match.group(2) or "")
+
+    filled = {key: values for key, values in elements.items() if values}
+    if not filled:
+        return []
+    parts = [f"{_ELEMENT_LABELS[key]}：{'、'.join(values)}" for key, values in filled.items()]
+    summary = "；".join(parts)
+    title = "事实 · " + " · ".join(values[0] for values in filled.values())
+    logger.info("instance fact extracted elements=%s", ",".join(filled))
+    return [
+        {
+            "facet": "facts",
+            "layer": "L3",
+            "kind": "shared_fact",
+            "title": title[:80],
+            "summary": summary,
+            "source_key": "fact",
+            "payload": {"summary": summary, "elements": filled},
+        }
+    ]
 
 
 def _rows_to_text(rows: list[tuple[str, str]]) -> tuple[str, str]:
@@ -212,7 +284,7 @@ async def _write_claims(
             layer=claim["layer"],
             facet=facet,
             source_type="session",
-            source_id=f"{session_id}:{facet}",
+            source_id=f"{session_id}:{claim.get('source_key') or facet}",
             title=claim["title"],
             content=claim["summary"],
             agent_id=agent_id,
@@ -236,6 +308,7 @@ def _empty_stats() -> dict[str, int]:
         "decisions": 0,
         "procedural": 0,
         "reflections": 0,
+        "facts": 0,
     }
 
 

@@ -334,7 +334,7 @@ ESP32 首版延续文本协议：按钮/串口输入或已有转写文本 → �
 
 控制台只留超级AI、云端任务、多端、信息链、协调器状态。ESP32 只走对话和授权结果，不领任务。
 
-云上不部署：本机执行器、文件与浏览器工具、个人知识库、技能正文、输出物目录、小队、Autopilot、Kanban、本机会话、Gateway/Cron 修复、Tauri。`scripts/sync-waytoai.sh` 不再作为云端注册流程；不把 WaytoAI 同步进协调器，也不写入 `content_roots.json`。私有任务、对话和文件留在 `full`。云上可见的本地任务，最多是用户授权后的元数据或摘要。密钥和模型 Key 留在各自那一端。
+云上不部署：本机执行器、文件与浏览器工具、技能正文、输出物目录、小队、Autopilot、Kanban、本机会话、Gateway/Cron 修复、Tauri。个人知识库改由云端集中保存（`data/personalwiki`），其他端查询并双向同步。`scripts/sync-waytoai.sh` 不再作为云端注册流程；不把 WaytoAI 同步进协调器，也不写入 `content_roots.json`。私有任务、对话和文件留在 `full`。云上可见的本地任务，最多是用户授权后的元数据或摘要。密钥和模型 Key 留在各自那一端。
 
 进程与数据：
 

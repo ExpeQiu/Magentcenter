@@ -85,12 +85,21 @@ def _personal_defaults() -> bool:
     return get_settings().normalized_profile() != "cloud"
 
 
+def cloud_wiki_dir() -> str:
+    """云端个人知识库落在数据目录，不使用本机 iCloud 路径。"""
+    root = data_dir() / "personalwiki"
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
+
+
 def wiki_dir() -> str:
     saved = _load().get("knowledge_wiki_dir") or ""
     if saved:
         return saved
     if not _personal_defaults():
-        return ""
+        path = cloud_wiki_dir()
+        logger.info("knowledge wiki on cloud path=%s", path)
+        return path
     return _settings_value("knowledge_wiki_dir", DEFAULT_WIKI_DIR)
 
 
@@ -159,7 +168,7 @@ def snapshot() -> dict[str, Any]:
         "knowledge_wiki_dir": wiki,
         "skills_catalog_dir": skills,
         "outputs_vault_dir": outputs,
-        "knowledge_default": DEFAULT_WIKI_DIR if _personal_defaults() else "",
+        "knowledge_default": DEFAULT_WIKI_DIR if _personal_defaults() else cloud_wiki_dir(),
         "skills_default": DEFAULT_SKILLS_DIR if _personal_defaults() else "",
         "outputs_default": str(Path(DEFAULT_OUTPUTS_DIR).expanduser()) if _personal_defaults() else "",
         "knowledge": describe(wiki, suffix=".md"),

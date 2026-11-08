@@ -8,24 +8,29 @@
 
 三件事：
 
-1. **了解使用者**：L1 的身份、现状、偏好、共享事实。
-2. **了解决策逻辑**：L2 的模型、模式、原则、拍板、教训、先例。
-3. **指导 Agent**：高风险先过门，决策前软召回，做完写复盘。
+1. **本体**：L1 把使用者、家庭、住所、日程的含义和仍生效的约束说清楚。
+2. **判断与做法**：L2 放拍板、模式、教训和步骤。
+3. **实例**：L3 把一次会话或一个任务压成一条事实，记录里带人、地点、设备、事件、项目，没有的元素可以不写。
 
 不搬进本仓库的部分：方案里的 164 条、召回 284、效率 +195%、Hermes cron ID、`~/.hermes/scripts/` 下未落地的 13 个脚本。那些是设计态数字或 Hermes 侧工程，AgentCenter 只保留结构。
 
 ## 三层
 
-召回分 = 关键词/向量混合分 × 层权重。同相关度时 L2 压过 L3 和 L1。
+召回分 = 关键词/向量混合分 × 层权重。同相关度时 L2 压过 L1 和 L3。L1 与 L3 权重相同，实例不再压过本体。
 
 | 层 | 权重 | 子目录 | 放什么 |
 |----|------|--------|--------|
-| L2 模式与决策 | ×3.0 | `mental-models` `patterns` `principles` `decisions` `reflections` `experiences` | 思维模型、反复打法、原则、重大拍板、单次教训、事件先例 |
-| L3 流程与工具 | ×1.2 | `procedural` `templates` `tools` | SOP、模板、工具索引 |
-| L1 事实 | ×1.0 | `profile` `state` `preferences` `semantic` | 静态事实、当前状态、偏好、共享约定 |
+| L2 判断与做法 | ×3.0 | `mental-models` `patterns` `principles` `decisions` `reflections` `experiences` `procedural` `templates` `tools` | 拍板、模式、教训、步骤、模板、技能指针 |
+| L1 本体 | ×1.0 | `profile` `state` `preferences` `semantic` | 使用者及其当前世界的含义和约束 |
+| L3 实例与事实 | ×1.0 | `facts` | 一次会话或一个任务压缩成一条。每条含人、地点、设备、事件、项目，可缺项。旧的 `person` `place` `device` `event` `project` 仍可读 |
 | notes | 不参与默认召回 | `notes` | 执行日志、Session 原文 |
 
-L1 再分时效：`profile` / `semantic` 长期有效；`state` 按周或月更新；`preferences` 在复盘里出现明确拍板时增量写入。
+L1 在召回时按本体解释，原文仍留在 Markdown：
+
+1. **统一概念**：主人、住所、家庭、日程各自把不同标题对齐成一个对象。
+2. **定义关系**：家庭包含成员，人从属于当前职业，住所关联主人，日程从属于家庭。
+3. **规定边界**：架构、方法论，以及执行日志、提案、说明文档，不进入当前世界。
+4. **设置约束**：铁律、契约、必须遵守的条件挂在对应对象上。`superseded`、`draft`、`archived` 和已过 `valid_until` 的笔记不参与召回。
 
 `reflections` 重复出现后，提炼成一条 `patterns`，不删原教训。
 
@@ -35,10 +40,10 @@ L1 再分时效：`profile` / `semantic` 长期有效；`state` 按周或月更�
 
 | 旧 kind | 新位置 |
 |---------|--------|
-| `playbook` | L3 `procedural` |
+| `playbook` | L2 `procedural` |
 | `precedent` | L2 `experiences` |
 | `incident` | L2 `reflections` |
-| `shared_fact` | L1 `semantic` 或 `preferences` |
+| `shared_fact` | L3 `facts`，一条里写人、地点、设备、事件、项目；约束仍可落在 L1 `preferences` |
 | `artifact_ref` | L1 指针（路径 + 摘要） |
 | `archive` | `notes` |
 
@@ -82,7 +87,11 @@ Wiki 里稳定的 SOP 可以升格为技能。技能只在 L3 `tools` 留一条�
 
 ## 配置
 
-默认读取本机 iCloud `WaytoAI/personalwiki`。控制台知识库页可以改目录；空路径恢复默认。改动记在 `data/content_roots.json`，优先于环境变量。目录里的 Markdown 按子目录归层（如 `decisions/` → L2），不复制进数据库。
+个人知识库集中在云端服务器的 `data/personalwiki` 和云端数据库。其他端连上云端后，列表和检索直接查云端；卡片和 Markdown 按更新时间双向同步，云端不可达时先用本机副本。
+
+云端目录每天 03:20 与 `https://github.com/ExpeQiu/personal-wiki.git` 双向同步，作为 GitHub 备份。脚本是 `scripts/sync-knowledge-github.sh`。推送使用 `.env` 里的 `KNOWLEDGE_GIT_TOKEN`，不写进 remote URL。冲突时停止并记日志，不强制覆盖。日志在 `logs/knowledge-git-sync.log`。
+
+本机完整版在还没连云端时，默认读取本机 iCloud `WaytoAI/personalwiki`。控制台知识库页可以改目录；空路径恢复默认。改动记在 `data/content_roots.json`，优先于环境变量。目录里的 Markdown 按子目录归层（如 `decisions/` → L2），不复制进数据库。
 
 ```bash
 KNOWLEDGE_WIKI_DIR="/Users/qiubin/Library/Mobile Documents/com~apple~CloudDocs/WaytoAI/personalwiki"
@@ -90,7 +99,7 @@ EMBEDDING_PROVIDER=hash
 KNOWLEDGE_INJECT_ENABLED=true
 KNOWLEDGE_INJECT_TOP_K=3
 # 层权重：L2,L3,L1
-KNOWLEDGE_LAYER_WEIGHTS=3.0,1.2,1.0
+KNOWLEDGE_LAYER_WEIGHTS=3.0,1.0,1.0
 ```
 
 ## 验收

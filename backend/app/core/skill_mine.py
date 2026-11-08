@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 CAPTURED_DIR = "_captured"
 SKILL_MARK = re.compile(r"<!--\s*skills:\s*([^>]+)\s*-->")
-_CLASS_LAYER = {"decision": "L2", "flow": "L3", "data": "L1"}
+_CLASS_LAYER = {"decision": "L2", "flow": "L2", "data": "L1"}
 
 
 def _root(runtime: str, skills_dir: str | None, hermes_dir: str | None) -> Path:
@@ -320,7 +320,7 @@ async def refine_capture(
     tags = namespaced_tags(src="skill", facet="tools", topic=name)
     wiki_id = await _upsert_entry(
         kind="playbook",
-        layer="L3",
+        layer="L2",
         facet="tools",
         source_type="skill",
         source_id=f"skill:{runtime}:{name}",
