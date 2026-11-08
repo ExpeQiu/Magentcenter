@@ -4,13 +4,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Avatar, type AvatarPhase } from "@/components/super-ai/avatar";
 import { OverviewStrip } from "@/components/super-ai/overview-strip";
+import { TextBoard, type SuperEvent } from "@/components/super-ai/text-board";
 import {
   api,
   type SuperAiPending,
   type SuperAiTurnResponse,
 } from "@/lib/api";
 import { getLastWorkspaceSlug } from "@/lib/context/workspace-context";
-import { storedEndpointMode } from "@/lib/endpoint-mode";
+import { storedEndpointMode, CLOUD_TERMINAL_LABEL, MODE_LABEL } from "@/lib/endpoint-mode";
 import { paths } from "@/lib/paths";
 import type { TaskInfo } from "@/lib/types";
 
@@ -46,6 +47,7 @@ const GREETING =
 const CHIPS = ["有哪些进行中的任务", "有哪些技能", "系统是否正常", "最近产出"];
 const MOCK_UTTERANCE = "有哪些进行中的任务";
 const THREAD_KEY = "super-ai-thread";
+const EVENTS_KEY = "super-ai-events";
 const SESSION_KEY = "super-ai-session";
 const INPUT_MODE_KEY = "super-ai-input-mode";
 
@@ -91,15 +93,53 @@ function taskBubble(task: TaskInfo): string {
   return `任务仍在${TASK_LABEL[task.status] || task.status}。`;
 }
 
-const SERVICE_LABEL: Record<string, string> = {
-  tasks: "任务",
-  knowledge: "知识库",
-  skills: "技能",
-  outputs: "输出物",
-  system: "系统",
-  fleet: "多端",
-  navigate: "打开页面",
-};
+function loadEvents(): SuperEvent[] {
+  if (typeof sessionStorage === "undefined") return [];
+  try {
+    const raw = sessionStorage.getItem(EVENTS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as SuperEvent[]) : [];
+    return Array.isArray(parsed) ? parsed.slice(-40) : [];
+  } catch {
+    return [];
+  }
+}
+
+function pairEvents(
+  messages: Array<{
+    id: string;
+    role: "user" | "assistant";
+    text: string;
+    service?: string;
+    href?: string;
+    taskId?: string;
+    taskStatus?: string;
+  }>,
+  sessionId = ""
+): SuperEvent[] {
+  const out: SuperEvent[] = [];
+  const base = Date.now() - messages.length * 1000;
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg.role !== "user") continue;
+    const next = messages[i + 1];
+    const reply = next && next.role === "assistant" ? next : undefined;
+    const stamp = Number(String(msg.id).split("-")[0]);
+    out.push({
+      id: reply?.id || msg.id,
+      at: Number.isFinite(stamp) && stamp > 1e11 ? stamp : base + i * 1000,
+      request: msg.text,
+      reply: reply?.text || "",
+      source: "",
+      sessionId,
+      service: reply?.service,
+      href: reply?.href,
+      taskId: reply?.taskId,
+      taskStatus: reply?.taskStatus,
+    });
+    if (reply) i += 1;
+  }
+  return out.slice(-40);
+}
 
 function loadThread(): ChatMessage[] {
   if (typeof sessionStorage === "undefined") return [];
@@ -117,6 +157,8 @@ export function SuperAiPage() {
   const [consoleHref, setConsoleHref] = useState(paths.root("cyber"));
   const [phase, setPhase] = useState<AvatarPhase>("idle");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [events, setEvents] = useState<SuperEvent[]>([]);
+  const [selectedEventId, setSelectedEventId] = useState("");
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<SuperAiPending | null>(null);
   const [confirmationId, setConfirmationId] = useState("");
@@ -132,6 +174,7 @@ export function SuperAiPage() {
   const [busy, setBusy] = useState(false);
   const [voiceHint, setVoiceHint] = useState("");
   const [inputMode, setInputMode] = useState<InputMode>("voice");
+  const [endpointName, setEndpointName] = useState(MODE_LABEL.pc);
   const scroller = useRef<HTMLDivElement>(null);
   const recRef = useRef<SpeechRec | null>(null);
   const heardRef = useRef("");
@@ -142,7 +185,11 @@ export function SuperAiPage() {
     setSlug(nextSlug);
     setConsoleHref(paths.console(nextSlug, storedEndpointMode() || undefined));
     const local = loadThread();
+    const savedEvents = loadEvents();
     setMessages(local);
+    const initialEvents = savedEvents.length ? savedEvents : pairEvents(local, sessionId());
+    setEvents(initialEvents);
+    if (initialEvents.length) setSelectedEventId(initialEvents[initialEvents.length - 1].id);
     try {
       const saved = sessionStorage.getItem(INPUT_MODE_KEY);
       if (saved === "text" || saved === "voice") setInputMode(saved);
@@ -160,14 +207,33 @@ export function SuperAiPage() {
             role: m.role as "user" | "assistant",
             text: m.text || "",
           }));
-        if (remote.length) setMessages(remote.slice(-20));
+        if (remote.length) {
+          const thread = remote.slice(-20);
+          setMessages(thread);
+        }
       })
       .catch(() => {
         /* 无持久会话时保留 sessionStorage */
       });
     api
       .health()
-      .then((h) => setMockMode(Boolean(h.mock_mode)))
+      .then(async (h) => {
+        setMockMode(Boolean(h.mock_mode));
+        const profile = (h.deploy_profile || "").trim().toLowerCase();
+        const picked = storedEndpointMode();
+        let name = MODE_LABEL.pc;
+        if (profile === "cloud" || picked === "cloud") name = CLOUD_TERMINAL_LABEL;
+        else if (picked === "hardware") name = MODE_LABEL.hardware;
+        else if (picked === "voice") name = MODE_LABEL.voice;
+        try {
+          const link = await api.fleetLink();
+          if (link.local_cloud) name = CLOUD_TERMINAL_LABEL;
+        } catch (err) {
+          console.warn("super_ai endpoint", err);
+        }
+        setEndpointName(name);
+        console.info("super_ai endpoint", JSON.stringify({ profile, mode: picked, name }));
+      })
       .catch(() => setMockMode(true));
     api
       .superAiProvider()
@@ -188,6 +254,49 @@ export function SuperAiPage() {
       /* ignore */
     }
   }, [inputMode]);
+
+  useEffect(() => {
+    sessionStorage.setItem(EVENTS_KEY, JSON.stringify(events.slice(-40)));
+  }, [events]);
+
+  useEffect(() => {
+    let stop = false;
+    const load = async () => {
+      try {
+        const rows = await api.superAiTurns();
+        if (stop) return;
+        console.info("super_ai turns", JSON.stringify({ count: rows.length }));
+        setEvents((prev) => {
+          const remote: SuperEvent[] = rows.map((row) => ({
+            id: row.id,
+            at: row.at,
+            request: row.request,
+            reply: row.reply,
+            source: row.source,
+            sessionId: row.session_id,
+            service: row.service || undefined,
+            href: row.href || undefined,
+            taskId: row.task_id || undefined,
+            taskStatus: row.task_status || undefined,
+          }));
+          const ids = new Set(remote.map((item) => item.id));
+          const extra = prev.filter((item) => item.id && !ids.has(item.id));
+          return [...remote, ...extra].sort((a, b) => a.at - b.at).slice(-40);
+        });
+        setSelectedEventId((current) => current || (rows.length ? rows[rows.length - 1].id : ""));
+      } catch (err) {
+        console.warn("super_ai turns", err);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => {
+      void load();
+    }, 5000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     sessionStorage.setItem(THREAD_KEY, JSON.stringify(messages.slice(-20)));
@@ -244,6 +353,25 @@ export function SuperAiPage() {
         })
       );
       pushReply(res);
+      const sid = sessionId();
+      const event: SuperEvent = {
+        id: res.run_id,
+        at: Date.now(),
+        request: content,
+        reply: res.reply,
+        source: endpointName,
+        sessionId: sid,
+        service: res.service,
+        href: res.href,
+        taskId: res.task_id || undefined,
+        taskStatus: res.task_status || undefined,
+      };
+      setEvents((prev) => [...prev, event].slice(-40));
+      setSelectedEventId(res.run_id);
+      console.info(
+        "super_ai event",
+        JSON.stringify({ run_id: res.run_id, service: res.service, intent: res.intent })
+      );
       if (fromVoice) speak(res.reply);
       else {
         setPhase("speaking");
@@ -251,10 +379,26 @@ export function SuperAiPage() {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : "请求失败";
+      const failId = `${Date.now()}-e`;
       setMessages((prev) => [
         ...prev,
-        { id: `${Date.now()}-e`, role: "assistant", text: message },
+        { id: failId, role: "assistant", text: message },
       ]);
+      setEvents((prev) =>
+        [
+          ...prev,
+          {
+            id: failId,
+            at: Date.now(),
+            request: content,
+            reply: message,
+            source: endpointName,
+            sessionId: sessionId(),
+          },
+        ].slice(-40)
+      );
+      setSelectedEventId(failId);
+      console.warn("super_ai event failed", message);
       setPhase("idle");
     } finally {
       setBusy(false);
@@ -310,6 +454,18 @@ export function SuperAiPage() {
               },
             ];
           });
+          setEvents((prev) =>
+            prev.map((ev) =>
+              ev.taskId === task.id
+                ? {
+                    ...ev,
+                    taskStatus: task.status,
+                    href: paths.workspace(slug).taskDetail(task.id),
+                    followup: taskBubble(task),
+                  }
+                : ev
+            )
+          );
           if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
             setWatching((prev) => prev.filter((item) => item !== id));
           }
@@ -496,7 +652,7 @@ export function SuperAiPage() {
           </Link>
         </div>
       </header>
-      <OverviewStrip />
+      {inputMode === "voice" ? <OverviewStrip /> : null}
       {providerOpen ? (
         <form
           className="flex flex-wrap items-end gap-2 border-b border-slate-800 px-5 py-3 text-sm"
@@ -598,108 +754,24 @@ export function SuperAiPage() {
           ) : null}
         </section>
       ) : (
-        <section className="flex min-h-0 flex-1 flex-col">
-          <div className="flex shrink-0 justify-center border-b border-slate-800 py-4">
-            <Avatar phase={phase} size="compact" />
-          </div>
-          <div ref={scroller} className="flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
-            {shown.map((msg) => (
-              <div
-                key={msg.id}
-                className={`max-w-[40rem] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                  msg.role === "user"
-                    ? "ml-auto bg-indigo-600 text-white"
-                    : "bg-slate-900 text-slate-200"
-                }`}
-              >
-                {msg.service ? (
-                  <p className="mb-1 text-xs text-indigo-300">
-                    {SERVICE_LABEL[msg.service] || msg.service}
-                  </p>
-                ) : null}
-                <p className="whitespace-pre-wrap">{msg.text}</p>
-                {msg.href ? (
-                  <Link href={msg.href} className="mt-2 inline-block text-indigo-300 underline">
-                    打开
-                  </Link>
-                ) : null}
-              </div>
-            ))}
-          </div>
-
-          {messages.length === 0 ? (
-            <div className="flex flex-wrap gap-2 px-5 pb-2">
-              {CHIPS.map((chip) => (
-                <button
-                  key={chip}
-                  type="button"
-                  onClick={() => void send(chip)}
-                  className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-300 hover:bg-slate-800"
-                >
-                  {chip}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          {pending ? (
-            <div className="mx-5 mb-2 flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-100">
-              <span className="truncate">待确认：{pending.prompt}</span>
-              <span className="flex shrink-0 gap-2">
-                <button type="button" onClick={() => void send("确认")} className="underline">
-                  确认
-                </button>
-                <button type="button" onClick={() => void send("取消")} className="underline">
-                  取消
-                </button>
-              </span>
-            </div>
-          ) : null}
-
-          <form
-            className="border-t border-slate-800 p-4"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void send(draft);
-            }}
-          >
-            <div className="flex items-end gap-2">
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void send(draft);
-                  }
-                }}
-                rows={2}
-                placeholder="输入文字…"
-                className="min-h-14 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm outline-none focus:border-indigo-500"
-              />
-              <button
-                type="button"
-                aria-label="按住说话"
-                {...holdProps}
-                className={`h-14 rounded-xl px-4 text-sm ${
-                  phase === "listening"
-                    ? "bg-rose-600 text-white"
-                    : "bg-slate-800 text-slate-200 hover:bg-slate-700"
-                }`}
-              >
-                按住说
-              </button>
-              <button
-                type="submit"
-                disabled={busy || !draft.trim()}
-                className="h-14 rounded-xl bg-indigo-600 px-4 text-sm font-medium disabled:opacity-40"
-              >
-                发送
-              </button>
-            </div>
-            {voiceHint ? <p className="mt-2 text-xs text-slate-500">{voiceHint}</p> : null}
-          </form>
-        </section>
+        <TextBoard
+          phase={phase}
+          shown={shown}
+          messagesEmpty={messages.length === 0}
+          draft={draft}
+          onDraft={setDraft}
+          onSend={(text) => void send(text)}
+          busy={busy}
+          pending={pending}
+          voiceHint={voiceHint}
+          holdProps={holdProps}
+          chips={CHIPS}
+          events={events}
+          selectedEventId={selectedEventId}
+          onSelectEvent={setSelectedEventId}
+          scrollerRef={scroller}
+          endpointName={endpointName}
+        />
       )}
     </div>
   );

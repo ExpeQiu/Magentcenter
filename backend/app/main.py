@@ -23,6 +23,7 @@ from app.api import (
     system,
     tasks,
     v2,
+    voice,
     workspaces,
     ws,
 )
@@ -41,6 +42,21 @@ from app.models.schemas import HealthResponse
 from app.paths import data_dir, log_dir, resolve_database_url
 
 logger = logging.getLogger(__name__)
+
+
+def _websocket_library() -> str:
+    try:
+        import websockets
+
+        return f"websockets/{getattr(websockets, '__version__', '?')}"
+    except ImportError:
+        pass
+    try:
+        import wsproto
+
+        return f"wsproto/{getattr(wsproto, '__version__', '?')}"
+    except ImportError:
+        return "missing"
 
 
 @asynccontextmanager
@@ -179,6 +195,11 @@ async def lifespan(app: FastAPI):
         settings.execution_slots(),
         [(h.runtime, h.available, h.version) for h in health],
     )
+    ws_lib = _websocket_library()
+    if ws_lib == "missing":
+        logger.error("voice ws library=missing; Upgrade 会被拒绝，请安装 websockets")
+    else:
+        logger.info("voice ws library=%s path=/api/voice/ws", ws_lib)
     yield
     outbox_task.cancel()
     supervisor_task.cancel()
@@ -342,6 +363,7 @@ def create_app() -> FastAPI:
     from app.api import sources as sources_api
 
     app.include_router(sources_api.router)
+    app.include_router(voice.router)
     app.include_router(ws.router)
     from app.core.static_ui import mount_static_ui
 

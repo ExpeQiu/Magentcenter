@@ -279,27 +279,6 @@ async def device_turn(
     )
     limit = _DESKTOP_LIMIT if channel == "desktop" else _VOICE_LIMIT
     result.reply = _clip_reply(result.reply, limit)
-    from app.core.chain import append_chain
-
-    pending_prompt = pending.prompt if pending else ""
-    await append_chain(
-        kind="turn",
-        run_id=result.run_id,
-        task_id=result.task_id,
-        actor_id=rec.id,
-        channel=channel,
-        intent=result.intent,
-        status=result.task_status,
-        summary=text,
-        detail={
-            "service": result.service,
-            "href": result.href,
-            "pending_prompt": pending_prompt,
-            "reply": result.reply,
-            "session_id": session_id or rec.id,
-            "dispatch": result.dispatch,
-        },
-    )
     logger.info(
         "super_ai device turn run_id=%s device=%s intent=%s task_id=%s channel=%s",
         result.run_id,

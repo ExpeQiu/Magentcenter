@@ -60,9 +60,12 @@ _NODE_RULES = (
 _DEVICE_RULES = (
     ("POST", re.compile(r"^/api/super-ai/device/turn$")),
     ("GET", re.compile(r"^/api/super-ai/device/tasks/[^/]+$")),
+    ("GET", re.compile(r"^/api/super-ai/device/firmware/check$")),
+    ("POST", re.compile(r"^/api/super-ai/device/firmware/report$")),
 )
 _CLIENT_RULES = (
     ("POST", re.compile(r"^/api/super-ai/client/turn$")),
+    ("GET", re.compile(r"^/api/super-ai/client/turns$")),
     ("GET", re.compile(r"^/api/super-ai/client/session/[^/]+$")),
     ("GET", re.compile(r"^/api/super-ai/client/tasks/[^/]+$")),
     ("POST", re.compile(r"^/api/v2/clients/refresh$")),

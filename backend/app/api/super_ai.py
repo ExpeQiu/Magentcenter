@@ -29,6 +29,7 @@ from app.models.schemas import (
     DeviceTaskResponse,
     DeviceTurnRequest,
     SuperAiProviderUpdate,
+    SuperAiTurnCard,
     SuperAiTurnRequest,
     SuperAiTurnResponse,
 )
@@ -36,6 +37,43 @@ from app.models.schemas import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/super-ai", tags=["super-ai"])
+
+
+@router.get("/turns", response_model=list[SuperAiTurnCard])
+async def list_turns(request: Request) -> list[SuperAiTurnCard]:
+    """网页右侧卡片：本机记录，并在已绑定云端时带上云端会话（含 ESP32）。"""
+    settings = request.app.state.settings
+    profile = settings.normalized_profile()
+    from app.core.cloud_super_ai import forward_turns
+    from app.core.super_ai_feed import merge_cards, turn_cards
+
+    local = await turn_cards(profile=profile)
+    try:
+        remote_raw = await forward_turns(settings)
+    except Exception:
+        logger.exception("super_ai remote turns failed")
+        remote_raw = []
+    remote: list[SuperAiTurnCard] = []
+    for row in remote_raw:
+        if isinstance(row, dict):
+            remote.append(SuperAiTurnCard(**row))
+    return merge_cards(local, remote)
+
+
+@router.get("/client/turns", response_model=list[SuperAiTurnCard])
+async def client_turns(
+    request: Request,
+    x_client_token: str = Header(default=""),
+) -> list[SuperAiTurnCard]:
+    from app.core.client_session import ClientSessionError, authenticate
+    from app.core.super_ai_feed import turn_cards
+
+    try:
+        await authenticate(x_client_token)
+    except ClientSessionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    settings = request.app.state.settings
+    return await turn_cards(profile=settings.normalized_profile())
 
 
 @router.get("/provider")
@@ -91,6 +129,7 @@ async def turn(req: SuperAiTurnRequest, request: Request) -> SuperAiTurnResponse
                 "dispatch": result.dispatch,
                 "origin": "super_ai",
                 "via": "cloud_client",
+                "reply": result.reply,
             },
         )
         return result
@@ -107,27 +146,6 @@ async def turn(req: SuperAiTurnRequest, request: Request) -> SuperAiTurnResponse
         session_id=req.session_id,
         channel="web",
         origin="super_ai",
-    )
-    from app.core.chain import append_chain
-
-    pending_prompt = req.pending.prompt if req.pending else ""
-    await append_chain(
-        kind="turn",
-        run_id=result.run_id,
-        task_id=result.task_id,
-        actor_id="console",
-        channel="web",
-        intent=result.intent,
-        status=result.task_status,
-        summary=req.text,
-        detail={
-            "service": result.service,
-            "href": result.href,
-            "pending_prompt": pending_prompt,
-            "session_id": req.session_id,
-            "dispatch": result.dispatch,
-            "origin": "super_ai",
-        },
     )
     return result
 
@@ -161,26 +179,6 @@ async def client_turn(
         channel="client",
         origin="super_ai",
         client_id=principal.client_id,
-    )
-    from app.core.chain import append_chain
-
-    await append_chain(
-        kind="turn",
-        run_id=result.run_id,
-        task_id=result.task_id,
-        actor_id=principal.client_id,
-        channel="client",
-        intent=result.intent,
-        status=result.task_status,
-        summary=req.text,
-        detail={
-            "service": result.service,
-            "session_id": req.session_id or principal.session_id,
-            "dispatch": result.dispatch,
-            "origin": "super_ai",
-            "client_id": principal.client_id,
-            "center_id": principal.center_id,
-        },
     )
     return result
 
@@ -286,6 +284,31 @@ async def device_pair_claim(req: DevicePairClaimRequest) -> DevicePairClaimRespo
     except FleetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return DevicePairClaimResponse(**claimed)
+
+
+@router.get("/device/firmware/check")
+async def device_firmware_check(channel: str = "", current_version: str = "") -> dict:
+    """设备空闲时会轮询。没有发布包就明确告诉它不用更新，避免 403 被当成失败后立刻重试。"""
+    logger.info("firmware check channel=%s version=%s need=0", channel or "-", current_version or "-")
+    return {
+        "need_update": False,
+        "version": current_version,
+        "size": 0,
+        "sha256": "",
+        "channel": channel,
+    }
+
+
+@router.post("/device/firmware/report")
+async def device_firmware_report(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    status = str(body.get("status") or "") if isinstance(body, dict) else ""
+    version = str(body.get("version") or "") if isinstance(body, dict) else ""
+    logger.info("firmware report status=%s version=%s", status or "-", version or "-")
+    return {"ok": True}
 
 
 @router.post("/device/turn", response_model=SuperAiTurnResponse)

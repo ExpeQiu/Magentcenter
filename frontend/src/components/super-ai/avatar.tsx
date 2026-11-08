@@ -9,7 +9,7 @@ const LABEL: Record<AvatarPhase, string> = {
   speaking: "在说",
 };
 
-type AvatarSize = "hero" | "compact";
+type AvatarSize = "hero" | "stage" | "side" | "compact";
 
 const SIZE: Record<
   AvatarSize,
@@ -20,6 +20,18 @@ const SIZE: Record<
     img: "h-[92%] w-[92%]",
     ring: "ring-8",
     label: "mt-5 text-base tracking-[0.2em]",
+  },
+  stage: {
+    wrap: "h-88 w-88",
+    img: "h-80 w-80",
+    ring: "ring-8",
+    label: "mt-5 text-base tracking-[0.2em]",
+  },
+  side: {
+    wrap: "h-44 w-44",
+    img: "h-40 w-40",
+    ring: "ring-4",
+    label: "mt-4 text-sm tracking-[0.18em]",
   },
   compact: {
     wrap: "h-28 w-28",

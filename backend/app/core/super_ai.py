@@ -329,6 +329,29 @@ async def handle_turn(
             await sessions.remember(session_id, raw, result.reply)
         except Exception:
             logger.exception("super_ai session write failed session=%s", (session_id or "")[:12])
+    try:
+        from app.core.chain import append_chain
+
+        await append_chain(
+            kind="turn",
+            run_id=result.run_id,
+            task_id=result.task_id,
+            actor_id=client_id or subject_id or "console",
+            channel=channel or "web",
+            intent=result.intent,
+            status=result.task_status,
+            summary=raw or result.reply,
+            detail={
+                "service": result.service,
+                "href": result.href,
+                "session_id": session_id,
+                "reply": result.reply,
+                "origin": origin,
+                "dispatch": result.dispatch,
+            },
+        )
+    except Exception:
+        logger.exception("super_ai turn record failed channel=%s", channel or "-")
     return result
 
 

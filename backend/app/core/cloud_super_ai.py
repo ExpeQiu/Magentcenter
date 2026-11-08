@@ -144,3 +144,28 @@ async def forward_turn(
         data.get("task_id") or "-",
     )
     return data
+
+
+async def forward_turns(settings: Settings, *, workspace_id: str = "") -> list[dict[str, Any]]:
+    """本机已绑定远端云端时，取云端上的超级AI 会话（含 ESP32）。"""
+    target = await remote_cloud_target(settings, workspace_id=workspace_id)
+    if target is None:
+        return []
+    cloud_url = target["cloud_url"]
+    session = await ensure_client_session(settings, cloud_url=cloud_url, workspace_id=workspace_id)
+    url = cloud_url.rstrip("/") + "/api/super-ai/client/turns"
+    headers = {"X-Client-Token": session["client_token"]}
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        logger.warning("cloud turns transport failed cloud=%s err=%s", cloud_url, exc)
+        return []
+    if resp.status_code >= 400:
+        logger.warning("cloud turns rejected status=%s", resp.status_code)
+        return []
+    data = resp.json()
+    if not isinstance(data, list):
+        return []
+    logger.info("cloud turns fetched cloud=%s count=%s", cloud_url, len(data))
+    return data

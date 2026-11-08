@@ -549,6 +549,8 @@ async def conversation_turn(conversation_id: str, req: TurnRequest, request: Req
         monitor=request.app.state.monitor,
         session_id=req.session_id or conversation_id,
         subject_id=req.subject_id,
+        channel="client",
+        client_id=req.subject_id,
     )
     return result.model_dump(mode="json")
 

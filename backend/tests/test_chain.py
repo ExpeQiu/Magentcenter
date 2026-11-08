@@ -103,4 +103,12 @@ def test_voice_turns_share_task_and_webhook_is_kept(db):
         assert enrolls[0].kind == "enroll"
         assert enrolls[0].channel == "esp32"
 
+        from app.core.super_ai_feed import turn_cards
+
+        cards = await turn_cards(profile="cloud")
+        spoken = [card for card in cards if "整理本周输出" in card.request]
+        assert spoken
+        assert spoken[-1].source == "客厅"
+        assert spoken[-1].reply
+
     asyncio.run(scenario())

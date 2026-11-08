@@ -146,3 +146,18 @@ async def list_chain(
         q = q.order_by(ChainRecord.id.asc()).limit(limit)
         rows = (await session.execute(q)).scalars().all()
     return [_to_event(row) for row in rows]
+
+
+async def recent_turns(limit: int = 40) -> list[ChainEvent]:
+    """最近的超级AI 开口，含网页和 ESP32。按时间从早到晚。"""
+    limit = min(max(limit, 1), 80)
+    factory = get_session_factory()
+    async with factory() as session:
+        q = (
+            select(ChainRecord)
+            .where(ChainRecord.kind == "turn")
+            .order_by(ChainRecord.id.desc())
+            .limit(limit)
+        )
+        rows = (await session.execute(q)).scalars().all()
+    return [_to_event(row) for row in reversed(rows)]

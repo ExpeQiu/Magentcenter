@@ -778,6 +778,7 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  superAiTurns: () => request<SuperAiTurnCard[]>("/api/super-ai/turns"),
   superAiSession: (sessionId: string) =>
     request<{ session_id: string; messages: { role: string; text: string }[] }>(
       `/api/super-ai/session/${encodeURIComponent(sessionId)}`
@@ -832,6 +833,19 @@ export interface SuperAiTurnResponse {
   task_status?: string;
   confirmation_id?: string;
   dispatch?: boolean;
+}
+
+export interface SuperAiTurnCard {
+  id: string;
+  at: number;
+  source: string;
+  session_id: string;
+  request: string;
+  reply: string;
+  service: string;
+  href: string;
+  task_id: string;
+  task_status: string;
 }
 
 export interface SuperAiProvider {

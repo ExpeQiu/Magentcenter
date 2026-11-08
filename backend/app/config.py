@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     hermes_default_timeout: int = 600
 
     ai_mock_mode: bool = False
+    # 本机 SenseVoice + MeloTTS。空字符串表示不调用识别。
+    voice_runtime_url: str = "http://127.0.0.1:8095"
     max_concurrent_tasks: int = 3
     agent_serial_execution: bool = True
 

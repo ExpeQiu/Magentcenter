@@ -274,6 +274,19 @@ class SuperAiTurnResponse(BaseModel):
     dispatch: bool = False
 
 
+class SuperAiTurnCard(BaseModel):
+    id: str
+    at: int
+    source: str
+    session_id: str = ""
+    request: str = ""
+    reply: str = ""
+    service: str = ""
+    href: str = ""
+    task_id: str = ""
+    task_status: str = ""
+
+
 class SuperAiProviderUpdate(BaseModel):
     base_url: str = ""
     model: str = ""
