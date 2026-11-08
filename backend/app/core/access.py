@@ -48,6 +48,14 @@ _NODE_RULES = (
     ("POST", re.compile(r"^/api/v2/events/batch$")),
     ("POST", re.compile(r"^/api/v2/executions/[^/]+/lease$")),
     ("POST", re.compile(r"^/api/v2/executions/[^/]+/delivery-ack$")),
+    ("GET", re.compile(r"^/api/knowledge/status$")),
+    ("GET", re.compile(r"^/api/knowledge/search$")),
+    ("GET", re.compile(r"^/api/knowledge/entries$")),
+    ("GET", re.compile(r"^/api/knowledge/entries/.+$")),
+    ("POST", re.compile(r"^/api/knowledge/entries$")),
+    ("DELETE", re.compile(r"^/api/knowledge/entries/.+$")),
+    ("GET", re.compile(r"^/api/knowledge/inject-preview$")),
+    ("POST", re.compile(r"^/api/knowledge/sync$")),
 )
 _DEVICE_RULES = (
     ("POST", re.compile(r"^/api/super-ai/device/turn$")),

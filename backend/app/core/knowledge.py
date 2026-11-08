@@ -120,6 +120,38 @@ def _snip(text: str, query: str) -> str:
     return text[:SNIPPET_LEN] + ("…" if len(text) > SNIPPET_LEN else "")
 
 
+_CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
+
+
+def query_tokens(query: str, *, limit: int = 12) -> list[str]:
+    """空白分词；连续中文再切成二字，便于「家庭地址」命中「地址」。"""
+    text = (query or "").strip().lower()
+    if not text:
+        return []
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def add(token: str) -> None:
+        if len(token) < 2 or token in seen or len(tokens) >= limit:
+            return
+        seen.add(token)
+        tokens.append(token)
+
+    for part in re.split(r"\s+", text):
+        if not part:
+            continue
+        add(part)
+        for run in _CJK_RUN.findall(part):
+            if len(run) <= 2:
+                add(run)
+                continue
+            for index in range(len(run) - 1):
+                add(run[index : index + 2])
+    if not tokens:
+        add(text)
+    return tokens
+
+
 def _keyword_score(title: str, content: str, tokens: list[str]) -> float:
     hay = f"{title}\n{content}".lower()
     if not tokens:
@@ -971,12 +1003,13 @@ async def search_knowledge(
     mode: str = "hybrid",
     include_archive: bool = False,
     for_ops: bool = False,
+    min_score: float = 0.0,
 ) -> list[KnowledgeHit]:
-    """mode: keyword | vector | hybrid（默认）。分数再乘层权重。"""
+    """mode: keyword | vector | hybrid（默认）。关键词基础分再乘层权重。"""
     q = (query or "").strip()
     if not q:
         return []
-    tokens = [t for t in re.split(r"\s+", q.lower()) if len(t) >= 2][:8]
+    tokens = query_tokens(q)
     if not tokens:
         tokens = [q.lower()]
     mode = mode if mode in ("keyword", "vector", "hybrid") else "hybrid"
@@ -1087,8 +1120,11 @@ async def search_knowledge(
             base = kw if kw > 0 else 0.0
         elif mode == "vector":
             base = vec * 10.0
+        elif kw > 0:
+            base = kw
         else:
-            base = kw + vec * 8.0
+            # 没有关键词时，只有足够接近的向量才进候选，避免最近写入的卡片靠噪声排前
+            base = vec if vec >= 0.35 else 0.0
         score = base * weight
         if score <= 0:
             continue
@@ -1105,14 +1141,17 @@ async def search_knowledge(
                 limit=max(1, min(limit, 50)),
             )
         )
+    if min_score > 0:
+        hits = [h for h in hits if h.score >= min_score]
     hits.sort(key=lambda h: (-h.score, h.created_at or ""))
     result = hits[: max(1, min(limit, 50))]
     logger.info(
-        "knowledge search q=%r mode=%s kinds=%s provider=%s hits=%d",
+        "knowledge search q=%r mode=%s kinds=%s provider=%s min_score=%s hits=%d",
         q[:80],
         mode,
         allow_kinds,
         embedder_status().get("provider"),
+        min_score,
         len(result),
     )
     return result

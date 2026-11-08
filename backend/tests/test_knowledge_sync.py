@@ -1,4 +1,4 @@
-"""云端知识库合并：较新的卡片和 Markdown 覆盖较旧的，拒绝越出目录的路径。"""
+"""云端知识库合并：较新的卡片和 Markdown 覆盖较旧的，删除用墓碑传播，拒绝越出目录的路径。"""
 
 from __future__ import annotations
 
@@ -81,3 +81,72 @@ def test_wiki_sync_rejects_escape_and_keeps_newer_file(db, tmp_path):
     assert not (tmp_path / "secret.md").exists()
     assert kept.read_text(encoding="utf-8") == "本地较新"
     assert (root / "profile" / "me.md").read_text(encoding="utf-8") == "# 我"
+
+
+def test_deleted_markdown_tombstone_blocks_older_copy(db, tmp_path, monkeypatch):
+    root = tmp_path / "personalwiki"
+    note = root / "profile" / "me.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("第一版", encoding="utf-8")
+    os.utime(note, (100, 100))
+    monkeypatch.setattr(knowledge_sync, "wiki_root", lambda: root)
+
+    async def scenario():
+        await create_tables()
+        first = await knowledge_sync.snapshot()
+        assert any(item["path"] == "profile/me.md" for item in first["files"])
+        note.unlink()
+        second = await knowledge_sync.snapshot()
+        assert second["file_tombstones"]
+        other = tmp_path / "other"
+        other.mkdir()
+        revived = other / "profile" / "me.md"
+        revived.parent.mkdir(parents=True)
+        revived.write_text("另一端还留着", encoding="utf-8")
+        os.utime(revived, (100, 100))
+        removed = knowledge_sync.apply_file_tombstones(other, second["file_tombstones"])
+        assert removed == 1
+        assert not revived.exists()
+        written = knowledge_sync.apply_files(
+            other,
+            [{"path": "profile/me.md", "mtime": 100, "content": "旧副本"}],
+        )
+        assert written == 0
+        assert not (other / "profile" / "me.md").exists()
+        rewritten_at = __import__("time").time() + 60
+        written = knowledge_sync.apply_files(
+            other,
+            [{"path": "profile/me.md", "mtime": rewritten_at, "content": "删后重写"}],
+        )
+        assert written == 1
+        assert (other / "profile" / "me.md").read_text(encoding="utf-8") == "删后重写"
+
+    asyncio.run(scenario())
+
+
+def test_missing_wiki_root_does_not_record_deletions(db, tmp_path, monkeypatch):
+    root = tmp_path / "missing-wiki"
+    monkeypatch.setattr(knowledge_sync, "wiki_root", lambda: root)
+    knowledge_sync._save_manifest(["profile/me.md"])
+
+    async def scenario():
+        await create_tables()
+        snap = await knowledge_sync.snapshot()
+        assert snap["files"] == []
+        assert snap["file_tombstones"] == []
+        assert knowledge_sync.load_manifest() == ["profile/me.md"]
+
+    asyncio.run(scenario())
+
+
+def test_node_can_sync_knowledge_but_not_mine_the_vault():
+    from app.core.access import Principal, path_allowed
+
+    node = Principal(kind="node", node_id="mac")
+    assert path_allowed(node, "POST", "/api/knowledge/sync")
+    assert path_allowed(node, "GET", "/api/knowledge/search")
+    assert path_allowed(node, "GET", "/api/knowledge/entries/wiki:profile/me.md")
+    assert path_allowed(node, "DELETE", "/api/knowledge/entries/k1")
+    assert path_allowed(node, "POST", "/api/knowledge/backfill") is False
+    assert path_allowed(node, "POST", "/api/knowledge/mine-vault") is False
+    assert path_allowed(Principal(kind="device", node_id="mic"), "POST", "/api/knowledge/sync") is False

@@ -669,6 +669,13 @@ export const api = {
       signal: ctrl.signal,
     }).finally(() => clearTimeout(timer));
   },
+  knowledgeSync: () =>
+    request<{
+      status: string;
+      cloud?: string;
+      error?: string;
+      http_status?: number;
+    }>("/api/knowledge/sync/run", { method: "POST" }),
   knowledgeMineVault: (body?: {
     scope?: string;
     limit?: number;

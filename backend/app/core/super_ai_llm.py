@@ -172,7 +172,7 @@ def _mock_decision() -> Decision:
     return Decision(action="reply", text=MOCK_REPLY)
 
 
-def _system_prompt(roster: list[dict[str, Any]]) -> str:
+def _system_prompt(roster: list[dict[str, Any]], knowledge: list[str] | None = None) -> str:
     brief = [
         {
             "node_id": item.get("node_id") or "",
@@ -193,7 +193,10 @@ def _system_prompt(roster: list[dict[str, Any]]) -> str:
         "连接、是否在线、闲聊、一句就能答的，不要 dispatch。"
         "node_id、runtime、agent_id 必须来自下面的名册，不能编造。"
         "名册为空时不要 dispatch。每一轮都必须有可朗读的 text。"
+        "个人事实、地址、职业、日程和已有决定只依据下面的知识库原文，不要编造。"
+        "知识库没有对应内容时，直接说知识库里没有。闲聊、任务和系统状态不受这条限制。"
         f"名册：{json.dumps(brief, ensure_ascii=False)}"
+        f"知识库：{json.dumps(knowledge or [], ensure_ascii=False)}"
     )
 
 
@@ -282,6 +285,7 @@ async def complete(
     user_text: str,
     history: list[dict[str, str]],
     roster: list[dict[str, Any]],
+    knowledge: list[str] | None = None,
 ) -> Decision | None:
     """模型不可用时返回 None。Mock 不发 HTTP。"""
     started = time.perf_counter()
@@ -301,7 +305,9 @@ async def complete(
         logger.info("super_ai llm skipped run_id=%s reason=unconfigured", run_id)
         return None
 
-    messages: list[dict[str, str]] = [{"role": "system", "content": _system_prompt(roster)}]
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": _system_prompt(roster, knowledge)}
+    ]
     for item in history[-8:]:
         role = item.get("role") or "user"
         if role not in ("user", "assistant"):

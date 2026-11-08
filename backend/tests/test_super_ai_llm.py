@@ -10,6 +10,12 @@ class _Settings:
     ai_mock_mode = False
 
 
+def test_system_prompt_carries_knowledge_facts():
+    text = llm._system_prompt([], ["宁波。"])
+    assert "宁波。" in text
+    assert "知识库里没有" in text
+
+
 def test_saved_provider_beats_later_env(monkeypatch, tmp_path):
     path = tmp_path / "super_ai.json"
     monkeypatch.setattr(llm, "provider_path", lambda: path)

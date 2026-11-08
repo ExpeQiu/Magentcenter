@@ -245,6 +245,7 @@ class KnowledgeSyncBody(BaseModel):
     entries: list[dict] = Field(default_factory=list)
     tombstones: list[dict] = Field(default_factory=list)
     files: list[dict] = Field(default_factory=list)
+    file_tombstones: list[dict] = Field(default_factory=list)
 
 
 @router.post("/sync")

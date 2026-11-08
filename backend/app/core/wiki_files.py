@@ -112,6 +112,8 @@ def search_wiki_hits(
         return []
     want = {item for item in (layers or []) if item}
     needle = (query or "").strip().lower()
+    from app.core.knowledge import _keyword_score
+
     scanned: list[KnowledgeHit] = []
     matched: set[str] = set()
     concepts: set[str] = set()
@@ -120,14 +122,15 @@ def search_wiki_hits(
         layer, facet = _placement(rel)
         title = _title(text, path.stem)
         blob = f"{title}\n{text}".lower()
-        hit = _hit(root, path, rel, text, layer, facet, 1.0)
+        hit = _hit(root, path, rel, text, layer, facet, 0.0)
         if want and hit.layer not in want:
             continue
-        kw = 2.0 if needle and needle in title.lower() else 1.0
+        kw = _keyword_score(title, text, tokens)
+        if kw <= 0 and needle and needle in blob:
+            kw = 1.0
         hit.score = kw * layer_weight(hit.layer or layer, weight_raw)
-        direct = not needle or needle in blob or any(tok in blob for tok in tokens)
         concept = str((hit.payload.get("ontology") or {}).get("concept") or "")
-        if direct:
+        if kw > 0:
             matched.add(hit.id)
             if concept:
                 concepts.add(concept)

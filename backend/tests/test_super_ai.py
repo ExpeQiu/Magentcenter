@@ -66,6 +66,24 @@ def test_navigate_and_last_href():
     assert blocked.intent == "clarify"
 
 
+def test_knowledge_facts_keep_unmerged_sentences():
+    from app.core.super_ai import knowledge_facts
+
+    class Hit:
+        payload = {
+            "summary": "对齐后的说明",
+            "ontology": {
+                "members": [
+                    {"title": "家庭地址", "fact": "宁波。"},
+                    {"title": "铁律", "fact": "先写结论。"},
+                ]
+            },
+        }
+        snippet = "对齐后的说明"
+
+    assert knowledge_facts(Hit()) == "家庭地址：宁波。；铁律：先写结论。"
+
+
 def test_unknown_does_not_guess_service():
     parsed = parse_turn("今天天气怎么样", None, "", "cyber")
     assert parsed.intent == "unknown"

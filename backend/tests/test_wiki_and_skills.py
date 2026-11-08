@@ -89,8 +89,31 @@ def test_layer_weight_and_notes_hidden(tmp_path: Path):
         async with factory() as session:
             rec = await session.get(KnowledgeRecord, "old-1")
             assert rec is not None
-            assert rec.layer == "L2"
-            assert rec.facet == "procedural"
+        assert rec.layer == "L2"
+        assert rec.facet == "procedural"
+
+    asyncio.run(run())
+
+
+def test_super_ai_min_score_drops_single_bigram(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("app.core.wiki_files.wiki_dir", lambda: str(tmp_path / "empty-wiki"))
+
+    async def run() -> None:
+        init_db(f"sqlite+aiosqlite:///{tmp_path}/min.db")
+        await create_tables()
+        await _upsert_entry(
+            kind="shared_fact",
+            layer="L1",
+            facet="semantic",
+            source_type="manual",
+            source_id="addr-weak",
+            title="其他笔记",
+            content="这里只出现地址两个字",
+        )
+        hits = await search_knowledge(
+            "家庭地址", limit=5, auto_backfill=False, min_score=2
+        )
+        assert hits == []
 
     asyncio.run(run())
 

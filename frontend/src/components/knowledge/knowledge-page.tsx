@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { EmptyState } from "@/components/ui/empty-state";
 import { KnowledgeDetailDrawer } from "@/components/knowledge/knowledge-detail-drawer";
 import { ContentPathEditor } from "@/components/settings/content-path-editor";
+import { useTerminal } from "@/lib/context/terminal-context";
 
 const LAYER_OPTIONS: { value: string; label: string }[] = [
   { value: "L2,L3,L1", label: "三层（默认）" },
@@ -45,6 +46,7 @@ export function KnowledgePage({
   const router = useRouter();
   const wp = useWorkspacePaths();
   const { workspaceId } = useWorkspace();
+  const { mode: endpointMode } = useTerminal();
 
   const listRecent = useCallback(async () => {
     setSearching(true);
@@ -138,25 +140,33 @@ export function KnowledgePage({
     }
   };
 
-  const mineVault = async () => {
-    setMsg("正在从 openclaw 文档挖掘…");
+  const syncKnowledge = async () => {
+    if (endpointMode !== "pc") {
+      setMsg("侧栏切换到本地 PC 后，再同步本机和云端");
+      console.info("[knowledge] sync skipped endpoint=%s", endpointMode);
+      return;
+    }
+    setMsg("正在同步本机和云端知识库…");
     setSearching(true);
+    setLoadError("");
     try {
-      const res = await api.knowledgeMineVault({
-        scope: "openclaw",
-        limit: 400,
-        distill_high_value: true,
-      });
-      setMsg(
-        `vault 挖掘完成：扫描 ${res.scanned} · 指针 ${res.artifact_refs} · ` +
-          `Playbook ${res.playbooks} · Incident ${res.incidents} · 事实 ${res.shared_facts}` +
-          (res.errors ? ` · 错误 ${res.errors}` : "")
-      );
-      setLayer("L2,L3,L1");
+      const res = await api.knowledgeSync();
+      const text =
+        res.status === "ok"
+          ? "已与云端同步"
+          : res.status === "offline"
+            ? "云端暂时连不上，仍用本机副本"
+            : res.status === "local"
+              ? "还没绑定云端，仍用本机副本"
+              : res.status === "authority"
+                ? "当前就是云端正本"
+                : "同步失败";
+      console.info("[knowledge] sync status=%s cloud=%s", res.status, res.cloud || "-");
       await listRecent();
+      setMsg(text);
     } catch (err) {
-      console.error("[knowledge] mine-vault failed", err);
-      setMsg("vault 挖掘失败");
+      console.error("[knowledge] sync failed", err);
+      setMsg("同步失败");
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
       setSearching(false);
@@ -241,11 +251,11 @@ export function KnowledgePage({
               从任务与会话蒸馏
             </button>
             <button
-              onClick={() => void mineVault()}
+              onClick={() => void syncKnowledge()}
               disabled={searching}
               className="rounded-lg border border-emerald-800 bg-emerald-950/40 px-3 py-1.5 text-sm text-emerald-200 hover:bg-emerald-900/40 disabled:opacity-50"
             >
-              从 openclaw 文档挖掘
+              同步知识库
             </button>
           </div>
         }

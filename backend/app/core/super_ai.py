@@ -113,6 +113,26 @@ _STATUS = {
     "cancelled": "已取消",
 }
 
+_KNOWLEDGE_MIN_SCORE = 2.0
+_KNOWLEDGE_TOP_K = 3
+
+
+def knowledge_facts(hit) -> str:
+    """优先用合并前的事实原句，关系说明不代替正文。"""
+    onto = (getattr(hit, "payload", None) or {}).get("ontology") or {}
+    parts: list[str] = []
+    for member in onto.get("members") or []:
+        fact = str(member.get("fact") or "").strip()
+        title = str(member.get("title") or "").strip()
+        if not fact:
+            continue
+        parts.append(f"{title}：{fact}" if title else fact)
+    if parts:
+        return "；".join(parts)
+    payload = getattr(hit, "payload", None) or {}
+    return str(payload.get("summary") or getattr(hit, "snippet", "") or "").strip()
+
+
 _HELP_REPLY = (
     "我可以查进行中的任务、帮你建任务、查知识库、看技能和最近产出，"
     "也可以看系统与设备是否在线。分配任务会直接交给已绑定的智能体。"
@@ -751,6 +771,13 @@ async def _ask_model(
 
     if not llm.configured():
         return _finish(run_id, "unknown", "", _UNKNOWN, started=started, workspace=workspace)
+    knowledge: list[str] = []
+    try:
+        hits = await _recall_knowledge(raw, workspace)
+        knowledge = [knowledge_facts(hit) for hit in hits if knowledge_facts(hit)]
+        logger.info("super_ai knowledge run_id=%s hits=%d", run_id, len(knowledge))
+    except Exception:
+        logger.exception("super_ai knowledge failed run_id=%s", run_id)
     try:
         roster = await list_roster(registry, workspace)
     except Exception:
@@ -763,7 +790,11 @@ async def _ask_model(
         except Exception:
             logger.exception("super_ai session read failed run_id=%s", run_id)
     decision = await llm.complete(
-        run_id=run_id, user_text=raw, history=history, roster=roster
+        run_id=run_id,
+        user_text=raw,
+        history=history,
+        roster=roster,
+        knowledge=knowledge,
     )
     if decision is not None and decision.action == "dispatch" and not needs_agent(raw, roster):
         reply = (decision.text or "").strip() or "这个问题我直接回答，不派给其他智能体。"
@@ -1223,6 +1254,17 @@ async def _list_tasks(run_id, slug, active_only, task_manager, *, started, works
     )
 
 
+async def _recall_knowledge(query: str, slug: str):
+    wid = await workspace_service.resolve_workspace_id(slug) or None
+    return await knowledge_service.search_knowledge(
+        query,
+        limit=_KNOWLEDGE_TOP_K,
+        workspace_id=wid,
+        auto_backfill=False,
+        min_score=_KNOWLEDGE_MIN_SCORE,
+    )
+
+
 async def _search_knowledge(run_id, query, slug, *, started, workspace):
     q = (query or "").strip()
     if not q:
@@ -1235,14 +1277,14 @@ async def _search_knowledge(run_id, query, slug, *, started, workspace):
             started=started,
             workspace=workspace,
         )
-    wid = await workspace_service.resolve_workspace_id(slug) or None
-    hits = await knowledge_service.search_knowledge(
-        q, limit=3, workspace_id=wid, auto_backfill=False
-    )
+    hits = await _recall_knowledge(q, slug)
     if not hits:
         reply = f"知识库里没有和「{q}」相关的条目。"
     else:
-        lines = [f"{i}. {_clip(h.title, 28)}：{_clip(h.snippet, 42)}" for i, h in enumerate(hits, 1)]
+        lines = [
+            f"{i}. {_clip(knowledge_facts(h) or h.title, 160)}"
+            for i, h in enumerate(hits, 1)
+        ]
         reply = f"关于「{q}」：\n" + "\n".join(lines)
     return _finish(
         run_id,

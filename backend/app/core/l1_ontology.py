@@ -147,20 +147,34 @@ def _merge(concept: str, group: list[Any]) -> Any:
     primary = facts[0] if facts else group[0]
     onto = dict(primary.payload.get("ontology") or {})
     label = str(onto.get("label") or concept)
-    names = [hit.title for hit in facts if hit.title]
     rule_names = [hit.title for hit in rules if hit.title]
     relations = onto.get("relations") or []
     relation_text = "、".join(f"{item['type']}{item['target']}" for item in relations if item.get("type"))
-    parts = [f"对齐：{'、'.join(names)}"] if names else []
+    members = []
+    for hit in group:
+        role = (hit.payload.get("ontology") or {}).get("role") or "concept"
+        members.append(
+            {
+                "id": hit.id,
+                "title": hit.title or "",
+                "role": role,
+                "fact": (hit.snippet or "").strip(),
+            }
+        )
+    fact_text = (primary.snippet or "").strip().rstrip("。")
+    tail = []
     if relation_text:
-        parts.append(f"关系：{relation_text}")
+        tail.append(f"关系：{relation_text}")
     if rule_names:
-        parts.append(f"约束：{'、'.join(rule_names)}")
+        tail.append(f"约束：{'、'.join(rule_names)}")
+    spoken = fact_text
+    if tail:
+        spoken = f"{fact_text}。{'。'.join(tail)}" if fact_text else "。".join(tail)
     primary.title = label
-    primary.snippet = "。".join(parts)[:280]
+    primary.snippet = spoken[:280]
     primary.score = max(float(hit.score or 0) for hit in group)
-    onto["members"] = [{"id": hit.id, "title": hit.title if hit is not primary else label, "role": (hit.payload.get("ontology") or {}).get("role") or "concept"} for hit in group]
+    onto["members"] = members
     onto["constraints"] = rule_names
-    primary.payload = {**primary.payload, "ontology": onto, "summary": primary.snippet}
+    primary.payload = {**primary.payload, "ontology": onto, "summary": fact_text[:280]}
     logger.info("l1 ontology align concept=%s members=%d constraints=%d", concept, len(group), len(rule_names))
     return primary

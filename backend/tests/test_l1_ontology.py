@@ -15,9 +15,10 @@ def test_l1_aligns_person_and_keeps_constraint(tmp_path, monkeypatch):
     assert len(hits) == 1
     hit = hits[0]
     assert hit.title == "主人"
-    assert "主人身份与家庭配置" in hit.snippet
-    assert "主人职业信息" in hit.snippet
+    assert "宁波" in hit.snippet
     assert "铁律" in hit.snippet
+    titles = [item["title"] for item in hit.payload["ontology"]["members"]]
+    assert "主人职业信息" in titles
     assert hit.payload["ontology"]["concept"] == "person"
     assert any(item["type"] == "关联" for item in hit.payload["ontology"]["relations"])
 
@@ -40,3 +41,19 @@ def test_l1_boundary_moves_logs_and_drops_superseded(tmp_path, monkeypatch):
 
     found = search_wiki_hits("架构图", ["架构图"], limit=10)
     assert found == []
+
+
+def test_wiki_keyword_score_prefers_l2(tmp_path, monkeypatch):
+    from app.core.knowledge import query_tokens
+
+    root = tmp_path / "wiki"
+    (root / "semantic").mkdir(parents=True)
+    (root / "decisions").mkdir()
+    (root / "semantic" / "fact.md").write_text("# 灰度发布\n\n灰度发布已记录。\n", encoding="utf-8")
+    (root / "decisions" / "call.md").write_text("# 灰度发布\n\n灰度发布先小流量。\n", encoding="utf-8")
+    monkeypatch.setattr("app.core.wiki_files.wiki_dir", lambda: str(root))
+
+    hits = search_wiki_hits("灰度发布", query_tokens("灰度发布"), limit=5)
+    assert hits
+    assert hits[0].layer == "L2"
+    assert hits[0].score > hits[1].score
