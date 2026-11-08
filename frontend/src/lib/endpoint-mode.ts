@@ -10,6 +10,7 @@ export type NavKey =
   | "attention"
   | "workflow"
   | "agents"
+  | "ant"
   | "squads"
   | "autopilot"
   | "skills"
@@ -31,7 +32,7 @@ export const MODE_LABEL: Record<EndpointMode, string> = {
 export const CLOUD_TERMINAL_LABEL = "云端";
 
 const NAV_BY_MODE: Record<EndpointMode, NavKey[]> = {
-  cloud: ["super", "tasks", "workItems", "attention", "knowledge", "fleet", "system"],
+  cloud: ["super", "tasks", "workItems", "attention", "ant", "knowledge", "fleet", "system"],
   pc: [
     "super",
     "kanban",

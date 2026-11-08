@@ -1,0 +1,288 @@
+"""云端 Ant：登记册与分派规则。超级 AI 只派给规则允许的智能体。"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import select
+
+from app.models.db import AntPolicyRecord, AntRuleRecord, get_session_factory
+
+logger = logging.getLogger(__name__)
+
+STRATEGIES = ("role_first", "main_only")
+_WHEN_LIMIT = 200
+
+
+def rule_key(node_id: str, runtime: str, agent_id: str) -> str:
+    return f"{node_id}|{runtime}|{agent_id}"
+
+
+def clamp_priority(value: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 5
+    return min(9, max(1, number))
+
+
+def kind_of(node_id: str, runtime: str, agent_id: str, mains: dict[str, tuple[str, str]]) -> str:
+    """绑定列表第一个是 main；其余是子角色。尚未绑定的 main 这个 id 也视作主智能体。"""
+    if mains.get(node_id) == (runtime, agent_id):
+        return "main"
+    if agent_id == "main":
+        return "main"
+    return "sub"
+
+
+def apply_dispatch(
+    entries: list[dict],
+    *,
+    mains: dict[str, tuple[str, str]],
+    rules: dict[str, dict[str, Any]],
+    policies: dict[str, str],
+) -> list[dict]:
+    """去掉停用的、以及「只派 main」设备上的子角色。保留 when 与优先级给模型。"""
+    kept: list[dict] = []
+    for item in entries:
+        node_id = str(item.get("node_id") or "")
+        runtime = str(item.get("runtime") or "")
+        agent_id = str(item.get("agent_id") or "")
+        rule = rules.get(rule_key(node_id, runtime, agent_id)) or {}
+        if rule.get("enabled") is False:
+            continue
+        kind = kind_of(node_id, runtime, agent_id, mains)
+        strategy = policies.get(node_id) or "role_first"
+        if strategy == "main_only" and kind != "main":
+            continue
+        kept.append(
+            {
+                **item,
+                "kind": kind,
+                "when": str(rule.get("when_text") or ""),
+                "priority": clamp_priority(rule.get("priority", 5)),
+            }
+        )
+    kept.sort(key=lambda row: (int(row.get("priority") or 5), str(row.get("name") or "")))
+    return kept
+
+
+def _mains_from_nodes(nodes: list[dict]) -> dict[str, tuple[str, str]]:
+    mains: dict[str, tuple[str, str]] = {}
+    for node in nodes:
+        agents = node.get("agents") or []
+        if not agents or not isinstance(agents[0], dict):
+            continue
+        runtime = str(agents[0].get("runtime") or "")
+        agent_id = str(agents[0].get("id") or "")
+        node_id = str(node.get("id") or "")
+        if node_id and runtime and agent_id:
+            mains[node_id] = (runtime, agent_id)
+    return mains
+
+
+async def _load_rules() -> dict[str, dict[str, Any]]:
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (await session.execute(select(AntRuleRecord))).scalars().all()
+    return {
+        row.id: {
+            "enabled": bool(row.enabled),
+            "when_text": row.when_text or "",
+            "priority": clamp_priority(row.priority),
+        }
+        for row in rows
+    }
+
+
+async def _load_policies() -> dict[str, str]:
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (await session.execute(select(AntPolicyRecord))).scalars().all()
+    out: dict[str, str] = {}
+    for row in rows:
+        strategy = row.strategy if row.strategy in STRATEGIES else "role_first"
+        out[row.node_id] = strategy
+    return out
+
+
+async def filter_roster(entries: list[dict], nodes: list[dict]) -> list[dict]:
+    rules = await _load_rules()
+    policies = await _load_policies()
+    filtered = apply_dispatch(
+        entries,
+        mains=_mains_from_nodes(nodes),
+        rules=rules,
+        policies=policies,
+    )
+    logger.info(
+        "ant roster in=%d out=%d rules=%d policies=%d",
+        len(entries),
+        len(filtered),
+        len(rules),
+        len(policies),
+    )
+    return filtered
+
+
+def _union_agents(node: dict) -> list[dict[str, Any]]:
+    """已绑定的在前，仅发现、尚未绑定的补在后面。"""
+    bound = [item for item in (node.get("agents") or []) if isinstance(item, dict)]
+    seen = [item for item in (node.get("seen") or []) if isinstance(item, dict)]
+    out: list[dict[str, Any]] = []
+    keys: set[tuple[str, str]] = set()
+    for source, presence in ((bound, "bound"), (seen, "seen")):
+        for agent in source:
+            runtime = str(agent.get("runtime") or "")
+            agent_id = str(agent.get("id") or "")
+            if runtime not in ("openclaw", "hermes") or not agent_id:
+                continue
+            key = (runtime, agent_id)
+            if key in keys:
+                continue
+            keys.add(key)
+            out.append(
+                {
+                    "runtime": runtime,
+                    "agent_id": agent_id,
+                    "name": str(agent.get("name") or agent_id),
+                    "model": str(agent.get("model") or ""),
+                    "presence": presence,
+                }
+            )
+    return out
+
+
+async def catalog(workspace_id: str = "") -> dict[str, Any]:
+    from app.core import fleet as fleet_service
+
+    nodes = await fleet_service.list_nodes(workspace_id)
+    rules = await _load_rules()
+    policies = await _load_policies()
+    mains = _mains_from_nodes(nodes)
+    devices: list[dict[str, Any]] = []
+    agent_count = 0
+    for node in nodes:
+        if (node.get("mode") or "") == "voice":
+            continue
+        node_id = str(node.get("id") or "")
+        strategy = policies.get(node_id) or "role_first"
+        online = bool(node.get("online"))
+        bound = bool(node.get("bound"))
+        agents: list[dict[str, Any]] = []
+        for agent in _union_agents(node):
+            runtime = agent["runtime"]
+            agent_id = agent["agent_id"]
+            rule = rules.get(rule_key(node_id, runtime, agent_id)) or {}
+            enabled = True if "enabled" not in rule else bool(rule["enabled"])
+            kind = kind_of(node_id, runtime, agent_id, mains)
+            callable_now = (
+                bound
+                and online
+                and agent["presence"] == "bound"
+                and enabled
+                and not (strategy == "main_only" and kind != "main")
+            )
+            agents.append(
+                {
+                    **agent,
+                    "kind": kind,
+                    "enabled": enabled,
+                    "when_text": str(rule.get("when_text") or ""),
+                    "priority": clamp_priority(rule.get("priority", 5)),
+                    "callable": callable_now,
+                }
+            )
+            agent_count += 1
+        devices.append(
+            {
+                "node_id": node_id,
+                "name": str(node.get("name") or node_id),
+                "online": online,
+                "bound": bound,
+                "mode": str(node.get("mode") or ""),
+                "strategy": strategy,
+                "running_count": int(node.get("running_count") or 0),
+                "queued_count": int(node.get("queued_count") or 0),
+                "agents": agents,
+            }
+        )
+    logger.info(
+        "ant catalog devices=%d agents=%d workspace=%s",
+        len(devices),
+        agent_count,
+        workspace_id or "-",
+    )
+    return {"devices": devices, "agent_count": agent_count}
+
+
+async def save_rule(
+    *,
+    node_id: str,
+    runtime: str,
+    agent_id: str,
+    enabled: bool,
+    when_text: str,
+    priority: int,
+) -> dict[str, Any]:
+    node_id = (node_id or "").strip().lower()
+    runtime = (runtime or "").strip()
+    agent_id = (agent_id or "").strip()
+    if runtime not in ("openclaw", "hermes") or not node_id or not agent_id:
+        raise ValueError("需要设备、运行时和智能体")
+    text = (when_text or "").strip()[:_WHEN_LIMIT]
+    rank = clamp_priority(priority)
+    key = rule_key(node_id, runtime, agent_id)
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(AntRuleRecord, key)
+        if row is None:
+            row = AntRuleRecord(
+                id=key,
+                node_id=node_id,
+                runtime=runtime,
+                agent_id=agent_id,
+            )
+            session.add(row)
+        row.enabled = 1 if enabled else 0
+        row.when_text = text
+        row.priority = rank
+        row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        await session.commit()
+    logger.info(
+        "ant rule saved node=%s runtime=%s agent=%s enabled=%s priority=%s",
+        node_id,
+        runtime,
+        agent_id,
+        enabled,
+        rank,
+    )
+    return {
+        "node_id": node_id,
+        "runtime": runtime,
+        "agent_id": agent_id,
+        "enabled": enabled,
+        "when_text": text,
+        "priority": rank,
+    }
+
+
+async def save_policy(*, node_id: str, strategy: str) -> dict[str, Any]:
+    node_id = (node_id or "").strip().lower()
+    if not node_id:
+        raise ValueError("需要设备")
+    if strategy not in STRATEGIES:
+        raise ValueError("策略只能是 role_first 或 main_only")
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(AntPolicyRecord, node_id)
+        if row is None:
+            row = AntPolicyRecord(node_id=node_id)
+            session.add(row)
+        row.strategy = strategy
+        row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        await session.commit()
+    logger.info("ant policy saved node=%s strategy=%s", node_id, strategy)
+    return {"node_id": node_id, "strategy": strategy}

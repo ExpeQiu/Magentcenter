@@ -1,0 +1,85 @@
+"""Ant 登记册与分派过滤。"""
+
+import asyncio
+
+from app.core import ant
+from app.models.db import FleetNodeRecord, create_tables, get_session_factory, init_db
+
+
+def test_apply_dispatch_skips_disabled_and_main_only_subs():
+    entries = [
+        {"node_id": "mac", "runtime": "openclaw", "agent_id": "main", "name": "主"},
+        {"node_id": "mac", "runtime": "openclaw", "agent_id": "writer", "name": "写作"},
+        {"node_id": "pi", "runtime": "hermes", "agent_id": "default", "name": "Hermes"},
+    ]
+    mains = {"mac": ("openclaw", "main")}
+    rules = {
+        ant.rule_key("pi", "hermes", "default"): {"enabled": False, "when_text": "", "priority": 5},
+        ant.rule_key("mac", "openclaw", "writer"): {
+            "enabled": True,
+            "when_text": "写稿",
+            "priority": 2,
+        },
+    }
+    role_first = ant.apply_dispatch(
+        entries, mains=mains, rules=rules, policies={"mac": "role_first"}
+    )
+    assert [item["agent_id"] for item in role_first] == ["writer", "main"]
+    assert role_first[0]["when"] == "写稿"
+    assert role_first[0]["kind"] == "sub"
+
+    main_only = ant.apply_dispatch(
+        entries, mains=mains, rules=rules, policies={"mac": "main_only"}
+    )
+    assert [item["agent_id"] for item in main_only] == ["main"]
+
+
+def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
+    init_db(f"sqlite+aiosqlite:///{tmp_path}/ant.db")
+
+    async def scenario():
+        await create_tables()
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(
+                FleetNodeRecord(
+                    id="mac",
+                    name="Mac",
+                    bound=1,
+                    mode="plugin",
+                    agents_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"}]',
+                    seen_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"},{"id":"qa","name":"测试","runtime":"openclaw"}]',
+                )
+            )
+            await session.commit()
+
+        saved = await ant.save_rule(
+            node_id="mac",
+            runtime="openclaw",
+            agent_id="writer",
+            enabled=False,
+            when_text="写稿、改文案",
+            priority=1,
+        )
+        assert saved["enabled"] is False
+        policy = await ant.save_policy(node_id="mac", strategy="role_first")
+        assert policy["strategy"] == "role_first"
+
+        data = await ant.catalog("")
+        assert data["agent_count"] == 3
+        agents = {item["agent_id"]: item for item in data["devices"][0]["agents"]}
+        assert agents["qa"]["presence"] == "seen"
+        assert agents["qa"]["callable"] is False
+        assert agents["writer"]["enabled"] is False
+        assert agents["writer"]["callable"] is False
+        assert agents["main"]["kind"] == "main"
+        assert agents["main"]["callable"] is False
+
+    asyncio.run(scenario())
+
+
+def test_api_is_mounted():
+    from app.api.ant import router
+
+    paths = {route.path for route in router.routes}
+    assert "/api/ant/catalog" in paths

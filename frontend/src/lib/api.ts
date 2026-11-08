@@ -28,6 +28,7 @@ import type {
   SquadInfo,
   SwarmGraph,
   SystemStatus,
+  AntCatalog,
   FleetAgent,
   FleetLink,
   FleetNode,
@@ -169,6 +170,29 @@ export const api = {
   }) =>
     request<ContentRoots>("/api/settings/content-roots", {
       method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  antCatalog: (workspaceId = "") => {
+    const q = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
+    return request<AntCatalog>(`/api/ant/catalog${q}`);
+  },
+  antSaveRule: (body: {
+    node_id: string;
+    runtime: string;
+    agent_id: string;
+    enabled: boolean;
+    when_text: string;
+    priority: number;
+  }) =>
+    request<AntCatalog["devices"][number]["agents"][number]>("/api/ant/rules", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  antSavePolicy: (body: { node_id: string; strategy: string }) =>
+    request<{ node_id: string; strategy: string }>("/api/ant/policies", {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),

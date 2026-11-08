@@ -103,6 +103,10 @@ PC 联网协同：本机 `POST /api/super-ai/turn` 检测远程 `fleet_link` 后
 - 同一 `session_id` 后续话默认 attach 到进行中 WorkItem；「新建任务」才强制新开
 - 单测：`tests/test_superagent_p0_p1.py`
 
+## Ant（云端登记与分派）
+
+侧栏「云服务器」里的「Ant」列出已绑定和仅发现的智能体。规则：`PUT /api/ant/rules`（启用、何时调用、优先级 1–9），设备策略 `PUT /api/ant/policies`（`role_first` 或 `main_only`）。超级 AI 名册经过 `ant.filter_roster`：停用的不派；`main_only` 只留 main；`when` 与 `priority` 写进模型名册。
+
 ## P2 续作（2026-11-07）
 
 - 飞书：`FEISHU_VERIFICATION_TOKEN` + `guide/FEISHU_WEBHOOK_SETUP.md`（入站/出站）

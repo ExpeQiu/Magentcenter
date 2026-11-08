@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import (
     agents,
+    ant,
     chain,
     content_roots,
     fleet,
@@ -345,6 +346,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(agents.router)
+    app.include_router(ant.router)
     app.include_router(workspaces.router)
     app.include_router(projects.router)
     app.include_router(sops.router)

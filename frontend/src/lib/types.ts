@@ -140,6 +140,36 @@ export interface FleetNode {
   addresses?: string[];
 }
 
+export interface AntAgent {
+  runtime: "openclaw" | "hermes" | string;
+  agent_id: string;
+  name: string;
+  model: string;
+  presence: "bound" | "seen" | string;
+  kind: "main" | "sub" | string;
+  enabled: boolean;
+  when_text: string;
+  priority: number;
+  callable: boolean;
+}
+
+export interface AntDevice {
+  node_id: string;
+  name: string;
+  online: boolean;
+  bound: boolean;
+  mode: string;
+  strategy: "role_first" | "main_only" | string;
+  running_count: number;
+  queued_count: number;
+  agents: AntAgent[];
+}
+
+export interface AntCatalog {
+  devices: AntDevice[];
+  agent_count: number;
+}
+
 export interface FleetPeer {
   id: string;
   name: string;

@@ -774,6 +774,12 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
                 "local": True,
             }
         )
+    try:
+        from app.core import ant as ant_service
+
+        entries = await ant_service.filter_roster(entries, nodes)
+    except Exception:
+        logger.exception("super_ai ant filter skipped workspace=%s", slug)
     logger.info("super_ai roster count=%d workspace=%s", len(entries), slug)
     return entries
 

@@ -13,6 +13,7 @@ function hrefs(mode: "cloud" | "pc" | "hardware" | "voice", slug = "cyber"): str
     attention: wp.attention(),
     workflow: wp.projects(),
     agents: wp.agents(),
+    ant: wp.ant(),
     squads: wp.squads(),
     autopilot: wp.autopilots(),
     skills: wp.skills(),
@@ -32,6 +33,8 @@ test("voice mode re-entering tasks stays in console", () => {
 });
 
 test("cloud console includes the shared knowledge base", () => {
+  assert.ok(hrefs("cloud").includes("/cyber/ant"));
+  assert.ok(!hrefs("pc").includes("/cyber/ant"));
   assert.ok(hrefs("cloud").includes("/cyber/knowledge"));
   assert.ok(hrefs("hardware").includes("/cyber/knowledge"));
   assert.ok(hrefs("voice").includes("/cyber/knowledge"));

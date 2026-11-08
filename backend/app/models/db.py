@@ -211,6 +211,35 @@ class FleetNodeRecord(Base):
     )
 
 
+class AntRuleRecord(Base):
+    """云端 Ant：某个已登记智能体是否参与分派，以及何时优先。"""
+
+    __tablename__ = "ant_rules"
+
+    id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    node_id: Mapped[str] = mapped_column(String(64), index=True, default="")
+    runtime: Mapped[str] = mapped_column(String(32), default="")
+    agent_id: Mapped[str] = mapped_column(String(128), default="")
+    enabled: Mapped[int] = mapped_column(Integer, default=1)
+    when_text: Mapped[str] = mapped_column(Text, default="")
+    priority: Mapped[int] = mapped_column(Integer, default=5)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AntPolicyRecord(Base):
+    """一台设备的分派策略：先对角色，或只派给 main。"""
+
+    __tablename__ = "ant_policies"
+
+    node_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    strategy: Mapped[str] = mapped_column(String(32), default="role_first")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
 class KnowledgeRecord(Base):
     """知识条目。kind 保留旧卡片；layer/facet 是 Personal Wiki 坐标。"""
 
