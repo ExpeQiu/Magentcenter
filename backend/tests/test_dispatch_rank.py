@@ -49,6 +49,24 @@ def _roster():
     ]
 
 
+def test_reported_duty_matches_without_local_file():
+    roster = [
+        _agent("structural-engineer-agent", "结构工程师", does=""),
+        _agent("writer", "writer", does=""),
+    ]
+    roster[0]["duty"] = "职责：结构设计、图纸。团队：智能硬件团队"
+    short = prepare_shortlist("看一下这块板子的结构", roster, squads=SQUADS, duty_loader=lambda _entry: "")
+    assert [item["agent_id"] for item in short] == ["structural-engineer-agent"]
+
+
+def test_ant_avoid_still_drops_reported_duty():
+    roster = [_agent("writer", "writer", does="")]
+    roster[0]["duty"] = "职责：写稿"
+    roster[0]["when"] = "不负责：电路"
+    short = prepare_shortlist("帮我看电路", roster, squads=SQUADS, duty_loader=lambda _entry: "")
+    assert short == []
+
+
 def test_structure_request_stays_in_hardware_squad():
     short = prepare_shortlist("看一下这块板子的结构", _roster(), squads=SQUADS, duty_loader=lambda _entry: "")
     ids = [item["agent_id"] for item in short]

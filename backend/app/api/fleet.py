@@ -18,6 +18,7 @@ class AgentPick(BaseModel):
     runtime: str
     name: str = ""
     model: str = ""
+    duty: str = Field(default="", max_length=400)
 
 
 class EnrollRequest(BaseModel):

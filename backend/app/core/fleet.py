@@ -191,15 +191,43 @@ def _clean_agents(raw: Any) -> list[dict[str, str]]:
         if key in seen:
             continue
         seen.add(key)
-        out.append(
-            {
-                "id": agent_id,
-                "name": str(item.get("name") or agent_id),
-                "runtime": runtime,
-                "model": str(item.get("model") or ""),
-            }
-        )
+        cleaned = {
+            "id": agent_id,
+            "name": str(item.get("name") or agent_id),
+            "runtime": runtime,
+            "model": str(item.get("model") or ""),
+        }
+        duty = str(item.get("duty") or "").strip()[:400]
+        if duty:
+            cleaned["duty"] = duty
+        out.append(cleaned)
     return out
+
+
+def _with_reported_duty(
+    bound: list[dict[str, str]], reported: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """心跳只给已绑定的智能体补职责，不改绑定范围。"""
+    duties = {
+        (item["runtime"], item["id"]): str(item.get("duty") or "")
+        for item in reported
+        if item.get("duty")
+    }
+    if not duties:
+        return bound
+    merged: list[dict[str, str]] = []
+    for item in bound:
+        duty = duties.get((item["runtime"], item["id"])) or str(item.get("duty") or "")
+        next_item = {
+            "id": item["id"],
+            "name": item["name"],
+            "runtime": item["runtime"],
+            "model": item.get("model") or "",
+        }
+        if duty:
+            next_item["duty"] = duty[:400]
+        merged.append(next_item)
+    return merged
 
 
 def _load_agents(raw: str) -> list[dict[str, str]]:
@@ -784,6 +812,10 @@ async def heartbeat(
         if seen is not None:
             row.seen_json = _dump_agents(seen)
             logger.debug("fleet heartbeat scan node=%s seen=%d", row.id, len(seen))
+        if row.bound and seen is not None:
+            row.agents_json = _dump_agents(
+                _with_reported_duty(_load_agents(row.agents_json), seen)
+            )
         if row.bound:
             row.runtimes_json = _dump_runtimes(
                 [a["runtime"] for a in _load_agents(row.agents_json)]

@@ -83,7 +83,12 @@ def test_report_stays_unbound_until_bind(db, monkeypatch):
         info = await fleet.heartbeat(
             reported["node_token"],
             agents=[
-                {"id": "default", "runtime": "hermes", "name": "Hermes/default"},
+                {
+                    "id": "default",
+                    "runtime": "hermes",
+                    "name": "Hermes/default",
+                    "duty": "职责：对话",
+                },
                 {"id": "coder", "runtime": "openclaw", "name": "coder"},
             ],
             hostname="pi.local",
@@ -92,6 +97,8 @@ def test_report_stays_unbound_until_bind(db, monkeypatch):
         assert info["bound"] is True
         assert {a["id"] for a in info["seen"]} == {"default", "coder"}
         assert [a["id"] for a in info["agents"]] == ["default"]
+        assert info["agents"][0]["duty"] == "职责：对话"
+        assert info["seen"][0]["duty"] == "职责：对话"
 
         body = b'{"type":"task.dispatch"}'
         ts = str(int(time.time()))

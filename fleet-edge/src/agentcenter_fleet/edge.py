@@ -332,6 +332,83 @@ def _scan_hermes() -> list[dict]:
     return agents
 
 
+_DUTY_MARKS = ("职责", "Role", "Title", "负责", "团队", "定位", "Name")
+_DUTY_TEMPLATE = ("pick something", "fill this", "who am i", "your workspace")
+
+
+def excerpt_identity(text: str) -> str:
+    """与云端短名单同一套摘录：只要职责行，不要整份章程。"""
+    lines: list[str] = []
+    for line in (text or "").splitlines():
+        lowered = line.lower()
+        if any(mark in lowered for mark in _DUTY_TEMPLATE):
+            continue
+        stripped = line.strip(" -*#|>")
+        if not stripped or not any(mark in stripped for mark in _DUTY_MARKS):
+            continue
+        lines.append(stripped)
+    return " ".join(lines)[:400]
+
+
+def _openclaw_workspaces() -> dict[str, Path]:
+    path = Path.home() / ".openclaw" / "openclaw.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    entries = (data.get("agents") or {}).get("entries") or {}
+    found: dict[str, Path] = {}
+    if not isinstance(entries, dict):
+        return found
+    for agent_id, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        raw = str(entry.get("workspace") or "").strip()
+        if not raw:
+            continue
+        workspace = Path(raw).expanduser()
+        if workspace.is_dir():
+            found[str(agent_id)] = workspace
+    return found
+
+
+def _identity_file(agent: dict, workspaces: dict[str, Path]) -> Path | None:
+    agent_id = str(agent.get("id") or "")
+    runtime = str(agent.get("runtime") or "")
+    if runtime == "openclaw":
+        workspace = workspaces.get(agent_id) or (Path.home() / ".openclaw" / "agents" / agent_id)
+        candidate = workspace / "IDENTITY.md"
+        return candidate if candidate.is_file() else None
+    if runtime == "hermes":
+        root = Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+        for relative in (Path("profiles") / agent_id, Path("agents") / agent_id):
+            candidate = root / relative / "IDENTITY.md"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def attach_duties(agents: list[dict]) -> list[dict]:
+    workspaces = _openclaw_workspaces()
+    attached = 0
+    for agent in agents:
+        path = _identity_file(agent, workspaces)
+        if path is None:
+            continue
+        try:
+            duty = excerpt_identity(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            logger.info("duty read failed agent=%s", agent.get("id"))
+            continue
+        if duty:
+            agent["duty"] = duty
+            attached += 1
+    logger.info("local scan duties=%d agents=%d", attached, len(agents))
+    return agents
+
+
 def scan_agents() -> list[dict]:
     started = time.perf_counter()
     found: list[dict] = []
@@ -342,6 +419,7 @@ def scan_agents() -> list[dict]:
             continue
         seen.add(key)
         found.append(item)
+    attach_duties(found)
     logger.info(
         "local scan agents=%d elapsed_ms=%.0f",
         len(found),

@@ -762,6 +762,7 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
                     "runtime": runtime,
                     "agent_id": agent_id,
                     "name": str(agent.get("name") or agent_id),
+                    "duty": str(agent.get("duty") or ""),
                     "local": local,
                     "dispatch_node": node,
                 }
@@ -846,6 +847,9 @@ async def _ask_model(
 
     shortlist = prepare_shortlist(raw, roster)
     logger.info("super_ai shortlist run_id=%s kept=%d", run_id, len(shortlist))
+    if not shortlist:
+        logger.info("super_ai shortlist empty run_id=%s reply=direct", run_id)
+        return _finish(run_id, "chat", "", _direct_reply(), started=started, workspace=workspace)
     decision = await llm.complete(
         run_id=run_id,
         user_text=raw,

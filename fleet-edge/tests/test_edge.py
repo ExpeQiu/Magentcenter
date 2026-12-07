@@ -9,6 +9,7 @@ import hmac
 from agentcenter_fleet.edge import (
     Cloud,
     _agents_from_openclaw_text,
+    excerpt_identity,
     gateway_blocks_local,
     handshake_proof,
     hermes_command,
@@ -22,6 +23,23 @@ def test_handshake_proof_matches_cloud():
     msg = f"fleet.handshake.v1.cloud.{material}".encode()
     expected = hmac.new(b"secret", msg, hashlib.sha256).hexdigest()
     assert handshake_proof("secret", "cloud", material) == expected
+
+
+def test_excerpt_identity_keeps_duty_lines_only():
+    text = "\n".join(
+        [
+            "# Who Am I?",
+            "- Name: 结构工程师",
+            "pick something fun",
+            "职责：结构评审",
+            "今天天气不错",
+        ]
+    )
+    excerpt = excerpt_identity(text)
+    assert "结构工程师" in excerpt
+    assert "结构评审" in excerpt
+    assert "天气" not in excerpt
+    assert "pick something" not in excerpt
 
 
 def test_slug_node_id():

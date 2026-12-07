@@ -223,10 +223,12 @@ def prepare_shortlist(
     for entry in roster:
         agent_id = str(entry.get("agent_id") or "")
         squad = index.get(agent_id) or {}
-        does, avoids = split_when(str(entry.get("does") or entry.get("when") or ""))
+        reported = str(entry.get("duty") or entry.get("does") or "")
+        noted = str(entry.get("when") or "")
+        does, avoids = split_when(f"{reported}\n{noted}".strip())
         if not does:
-            does = str(loader(entry) or "")
-            does, extra_avoids = split_when(does)
+            loaded, extra_avoids = split_when(str(loader(entry) or ""))
+            does = loaded
             if extra_avoids:
                 avoids = f"{avoids} {extra_avoids}".strip()
         does_tokens = content_tokens(does) | content_tokens(str(entry.get("name") or ""))
