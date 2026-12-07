@@ -824,6 +824,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  mcpPair: () =>
+    request<{ pair_url: string; expires_in: number }>("/api/mcp/pair", { method: "POST" }),
   pairClaim: (code: string) =>
     request<DevicePairClaim>("/api/super-ai/device/pair/claim", {
       method: "POST",

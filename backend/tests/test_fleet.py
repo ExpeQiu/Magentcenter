@@ -361,8 +361,26 @@ def test_handshake_binds_local_and_returns_other_peers(db, monkeypatch):
             proof=fleet.handshake_proof("secret", "client", offered["challenge"]),
         )
         assert bound_pi["bound"] is True
+        assert bound_pi["node_token"]
         assert bound_pi["handshake"] == "ok"
         assert bound_pi["capabilities"] == ["hermes.chat", "task.execute"]
+        again_offer = await fleet.begin_handshake(
+            enroll_token="secret",
+            expected_token="secret",
+            node_id="pi",
+            nonce="nonce-from-pi-2",
+            name="树莓派",
+            agents=[{"id": "default", "name": "Hermes/default", "runtime": "hermes"}],
+            hostname="pi.local",
+        )
+        rebound = await fleet.complete_handshake(
+            enroll_token="secret",
+            expected_token="secret",
+            node_id="pi",
+            proof=fleet.handshake_proof("secret", "client", again_offer["challenge"]),
+        )
+        assert rebound["node_token"] == ""
+        assert await fleet.authenticate(bound_pi["node_token"]) is not None
         assert bound_pi["peers"] == []
         assert fleet.handshake_proof("secret", "cloud", f"nonce-from-pi.{offered['challenge']}") == offered[
             "cloud_proof"

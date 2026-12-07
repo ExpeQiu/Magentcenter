@@ -697,7 +697,6 @@ async def complete_handshake(
     if not NODE_ID_RE.match(node_id):
         raise FleetError("invalid node id")
 
-    token = secrets.token_urlsafe(32)
     factory = get_session_factory()
     async with factory() as session:
         rec = await session.get(FleetNodeRecord, node_id)
@@ -718,7 +717,13 @@ async def complete_handshake(
         seen = _load_agents(rec.seen_json)
         if not seen:
             raise FleetError("没有可绑定的智能体")
-        rec.token_hash = hash_token(token)
+        # 已绑定的节点再握手只更新名册。换发凭证会让仍在跑的 fleet-edge 立刻 401，页面就显示离线。
+        if rec.bound and rec.token_hash:
+            token = ""
+            logger.info("fleet handshake kept token node=%s", node_id)
+        else:
+            token = secrets.token_urlsafe(32)
+            rec.token_hash = hash_token(token)
         rec.bound = 1
         rec.agents_json = _dump_agents(seen)
         rec.runtimes_json = _dump_runtimes([a["runtime"] for a in seen])

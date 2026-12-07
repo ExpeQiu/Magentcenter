@@ -15,7 +15,7 @@ Environment=AGENTCENTER_LOG_DIR=/opt/agentcenter/logs
 Environment=AGENTCENTER_STATIC_DIR=/opt/agentcenter/app/frontend/out
 Environment=AGENTCENTER_GUIDE_DIR=/opt/agentcenter/app/guide
 Environment=AGENTCENTER_ENV_FILE=/opt/agentcenter/app/.env
-ExecStart=/opt/agentcenter/app/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8080
+ExecStart=/opt/agentcenter/app/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8081
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

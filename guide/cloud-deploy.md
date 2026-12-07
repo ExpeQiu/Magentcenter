@@ -28,7 +28,7 @@
 | 环境文件 | `/opt/agentcenter/app/.env`（首次从旧 `/opt/agentcenter/.env` 迁移；不进 git） |
 | 静态前端 | `/opt/agentcenter/app/frontend/out` → `AGENTCENTER_STATIC_DIR` |
 | 进程 | systemd `agentcenter-cloud.service` |
-| 监听 | `HOST=0.0.0.0` `PORT=8080`（TLS 可后置反代） |
+| 监听 | 应用 `127.0.0.1:8081`；Nginx 对外 `8080` 反代到该端口 |
 
 必填环境：`DEPLOY_PROFILE=cloud`、`LOCAL_EXECUTOR_SCAN=off`、`FLEET_ENROLL_TOKEN`；超级AI Key 按需（Mock 验收可 `AI_MOCK_MODE=true`）。
 
