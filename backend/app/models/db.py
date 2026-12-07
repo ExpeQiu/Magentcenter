@@ -182,6 +182,20 @@ class AlertRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class McpPairRecord(Base):
+    """远程 MCP 配对码。明文只出现在生成时的 URL 里，库里只留哈希。"""
+
+    __tablename__ = "mcp_pairs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, default="")
+    session_hash: Mapped[str] = mapped_column(String(64), index=True, default="")
+    node_id: Mapped[str] = mapped_column(String(64), index=True, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class FleetNodeRecord(Base):
     """云端协调器上的设备连接器。令牌只存哈希。"""
 

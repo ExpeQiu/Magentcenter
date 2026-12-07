@@ -133,9 +133,9 @@ def test_local_scan_bind_and_claim_guard(db, monkeypatch):
         with pytest.raises(fleet.FleetError):
             await fleet.plan_dispatch("auto", "openclaw", "writer")
 
-        removed = await fleet.unbind_node("mac-studio")
-        assert removed["removed"] is True
-        assert await fleet.list_nodes() == []
+        unbound = await fleet.unbind_node("mac-studio")
+        assert unbound["bound"] is False
+        assert "mac-studio" in [n["id"] for n in await fleet.list_nodes()]
 
         enrolled = await fleet.enroll(
             enroll_token="secret",
@@ -773,6 +773,9 @@ def test_remove_node_drops_stale_device_and_keeps_tasks(db, monkeypatch):
             )
             await session.commit()
 
+        with pytest.raises(fleet.FleetError, match="请先解除绑定"):
+            await fleet.remove_node("verify-cloud-smoke")
+        assert (await fleet.unbind_node("verify-cloud-smoke"))["bound"] is False
         removed = await fleet.remove_node("verify-cloud-smoke")
         assert removed == {"id": "verify-cloud-smoke", "removed": True}
         assert [n["id"] for n in await fleet.list_nodes()] == []
@@ -787,9 +790,11 @@ def test_remove_node_drops_stale_device_and_keeps_tasks(db, monkeypatch):
             picks=[{"id": "main", "runtime": "openclaw"}],
             registry=_Registry([{"id": "main", "name": "main", "runtime": "openclaw", "model": ""}]),
         )
-        with pytest.raises(fleet.FleetError):
+        with pytest.raises(fleet.FleetError, match="请先解除绑定"):
             await fleet.remove_node("mac-studio")
-        assert [n["id"] for n in await fleet.list_nodes()] == ["mac-studio"]
+        await fleet.unbind_node("mac-studio")
+        assert (await fleet.remove_node("mac-studio"))["removed"] is True
+        assert [n["id"] for n in await fleet.list_nodes()] == []
 
     asyncio.run(scenario())
 

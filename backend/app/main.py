@@ -364,6 +364,9 @@ def create_app() -> FastAPI:
     app.include_router(super_ai.router)
     app.include_router(chain.router)
     app.include_router(fleet.router)
+    from app.api import mcp as mcp_api
+
+    app.include_router(mcp_api.router)
     app.include_router(v2.router)
     from app.api import sources as sources_api
 

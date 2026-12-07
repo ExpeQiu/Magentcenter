@@ -1154,11 +1154,6 @@ async def unbind_node(node_id: str) -> dict[str, Any]:
         row = await session.get(FleetNodeRecord, node_id)
         if row is None:
             raise FleetError(f"设备不存在: {node_id}")
-        if row.mode == "local" and not row.token_hash:
-            await session.delete(row)
-            await session.commit()
-            logger.info("fleet unbound local node=%s", node_id)
-            return {"id": node_id, "removed": True, "bound": False}
         row.bound = 0
         row.workspace_id = ""
         row.agents_json = "[]"
@@ -1221,7 +1216,7 @@ def _remember_removed(node_id: str) -> bool:
 
 
 async def remove_node(node_id: str) -> dict[str, Any]:
-    """从云端名册去掉一台其他端。不删任务和产物，本机不能删。"""
+    """从名册去掉一台已解除绑定的终端。仍绑定的要先解除。不删任务和产物。"""
     node_id = (node_id or "").strip().lower()
     if not node_id:
         raise FleetError("设备不存在")
@@ -1229,14 +1224,17 @@ async def remove_node(node_id: str) -> dict[str, Any]:
     async with factory() as session:
         row = await session.get(FleetNodeRecord, node_id)
         if row is not None:
-            info = to_info(row)
-            if info.get("mode") == "local" or node_matches_deployment(info, deployment_identity()):
-                raise FleetError("本机不能从名单移除")
+            if row.bound:
+                raise FleetError("请先解除绑定")
             await session.delete(row)
             await session.commit()
             deleted = True
         else:
             deleted = False
+    if deleted:
+        from app.core.mcp_pair import revoke_node
+
+        await revoke_node(node_id)
     listed = _peer_listed(node_id)
     if not deleted and not listed:
         raise FleetError(f"设备不存在: {node_id}")

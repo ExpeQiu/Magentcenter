@@ -414,55 +414,103 @@ function FleetInspector({
   toggle: (list: string[], key: string, on: boolean) => string[];
   cloudManage: boolean;
 }) {
+  const [pairUrl, setPairUrl] = useState("");
+  const [pairError, setPairError] = useState("");
   const shell = "h-[calc(100svh-14rem)] min-h-[540px] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900/40 p-4";
+  const mintPair = async () => {
+    setPairError("");
+    try {
+      const minted = await api.mcpPair();
+      setPairUrl(minted.pair_url);
+    } catch (err) {
+      console.error(err);
+      setPairError(err instanceof Error ? err.message : "生成失败");
+    }
+  };
   if (!item || item.kind === "cloud") {
     const devices = items.filter((entry) => entry.kind === "device");
     return (
-      <aside className={shell}>
-        <p className="text-sm font-medium text-slate-100">{item?.label || "云端"}</p>
-        <p className="mt-1 text-xs text-slate-500">{item?.detail || "未连接"}</p>
-        <p className="mt-3 text-sm text-slate-300">
-          {link?.state === "ok" ? "已握手" : link?.state === "failed" ? "握手失败" : "未握手"}
-          {typeof item?.agentCount === "number" ? ` · ${item.agentCount} 个智能体` : ""}
-          {link?.local_cloud ? " · 本机协调器" : ""}
-        </p>
-        {item && capChips(item.capabilities)}
-        <p className="mt-4 text-xs text-slate-500">
-          {link?.local_cloud
-            ? "点开设备查看状态和智能体，不会切换当前端。"
-            : "点开其他端查看状态和智能体。解绑只在云端控制台操作。"}
-        </p>
-        <ul className="mt-3 space-y-2">
-          {devices.length === 0 && <li className="text-sm text-slate-500">还没有设备。</li>}
-          {devices.map((device) => (
-            <li key={device.id} className="flex items-stretch gap-2">
-              <button
-                type="button"
-                onClick={() => onOpen(device)}
-                className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left hover:border-slate-600"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate text-sm text-slate-100">{device.label}</span>
-                  <span className="text-[11px] text-slate-500">
-                    {device.local ? "本机" : "其他端"} · {device.agentCount} 个智能体
-                  </span>
-                </span>
-                <span className={device.online ? "text-xs text-emerald-300" : "text-xs text-slate-500"}>
-                  {device.online ? "在线" : "离线"}
-                </span>
-              </button>
-              {cloudManage && !device.local && (
+      <aside className="flex h-[calc(100svh-14rem)] min-h-[540px] flex-col overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/40">
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <p className="text-sm font-medium text-slate-100">{item?.label || "云端"}</p>
+          <p className="mt-1 text-xs text-slate-500">{item?.detail || "未连接"}</p>
+          <p className="mt-3 text-sm text-slate-300">
+            {link?.state === "ok" ? "已握手" : link?.state === "failed" ? "握手失败" : "未握手"}
+            {typeof item?.agentCount === "number" ? ` · ${item.agentCount} 个智能体` : ""}
+            {link?.local_cloud ? " · 本机协调器" : ""}
+          </p>
+          {item && capChips(item.capabilities)}
+          <p className="mt-4 text-xs text-slate-500">
+            {link?.local_cloud
+              ? "点开设备查看状态和智能体，不会切换当前端。"
+              : "点开其他端查看状态和智能体。解绑只在云端控制台操作。"}
+          </p>
+          <ul className="mt-3 space-y-2">
+            {devices.length === 0 && <li className="text-sm text-slate-500">还没有设备。</li>}
+            {devices.map((device) => (
+              <li key={device.id} className="flex items-stretch gap-2">
                 <button
                   type="button"
-                  onClick={() => onRemove(device.id, device.label)}
-                  className="shrink-0 rounded-xl border border-slate-700 px-2.5 text-xs text-slate-300 hover:border-slate-500"
+                  onClick={() => onOpen(device)}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left hover:border-slate-600"
                 >
-                  删除
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm text-slate-100">{device.label}</span>
+                    <span className="text-[11px] text-slate-500">
+                      {device.local ? "本机" : "其他端"} · {device.agentCount} 个智能体
+                    </span>
+                  </span>
+                  <span className={device.online ? "text-xs text-emerald-300" : "text-xs text-slate-500"}>
+                    {device.online ? "在线" : "离线"}
+                  </span>
                 </button>
-              )}
-            </li>
-          ))}
-        </ul>
+                {cloudManage &&
+                  (device.bound ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const node = nodes.find((entry) => entry.id === device.id);
+                        if (node) onUnbind(node);
+                      }}
+                      className="shrink-0 rounded-xl border border-slate-700 px-2.5 text-xs text-slate-300 hover:border-slate-500"
+                    >
+                      解除绑定
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRemove(device.id, device.label)}
+                      className="shrink-0 rounded-xl border border-slate-700 px-2.5 text-xs text-slate-300 hover:border-slate-500"
+                    >
+                      删除
+                    </button>
+                  ))}
+              </li>
+            ))}
+          </ul>
+        </div>
+        {cloudManage && (
+          <div className="shrink-0 border-t border-slate-800 p-4">
+            <button
+              type="button"
+              onClick={mintPair}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-200"
+            >
+              生成 MCP 配对
+            </button>
+            <p className="mt-2 text-xs text-slate-500">把地址填进 MCP 客户端。10 分钟内有效，用过一次即废。不需要安装本机程序。</p>
+            {pairUrl && (
+              <input
+                readOnly
+                value={pairUrl}
+                aria-label="MCP 配对地址"
+                className="mt-2 block w-full rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+            )}
+            {pairError && <p className="mt-2 text-xs text-rose-300">{pairError}</p>}
+          </div>
+        )}
       </aside>
     );
   }
@@ -639,7 +687,7 @@ function FleetInspector({
                 解除绑定
               </button>
             )}
-            {!item.local && (
+            {!node.bound && cloudManage && (
               <button
                 type="button"
                 onClick={() => onRemove(node.id, node.name || item.label)}

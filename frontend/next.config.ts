@@ -19,6 +19,10 @@ if (!packaging) {
       destination: `http://127.0.0.1:${API_PORT}/api/:path*`,
     },
     {
+      source: "/mcp",
+      destination: `http://127.0.0.1:${API_PORT}/mcp`,
+    },
+    {
       source: "/ws/:path*",
       destination: `http://127.0.0.1:${API_PORT}/ws/:path*`,
     },
