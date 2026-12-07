@@ -1,6 +1,6 @@
-# AgentCenter 预置小队配置
-# leader 负责路由决策，members 为小队成员 Agent ID
-# runtime: openclaw | hermes
+# AgentCenter 小队配置
+# leader / members 必须是当前在册的 Agent ID（openclaw agents list / Hermes profile）
+# 分组依据各 Agent IDENTITY.md、AGENTS.md 里写明的团队与上级，不使用已下线的短名
 
 squads:
   - id: hermes_core
@@ -8,46 +8,60 @@ squads:
     runtime: hermes
     leader: default
     members: [default]
-    description: 本地 Hermes profile 执行（单 profile）
-
-  - id: dev_squad
-    name: 敏捷开发小队
-    runtime: openclaw
-    leader: pm
-    members: [pm, coder, coder2, coder3, qa, deploy-agent]
-    description: 产品开发全流程
-
-  - id: ops_squad
-    name: 运维小队
-    runtime: openclaw
-    leader: ops
-    members: [ops, ops-agent, deploy-agent]
-    description: 系统运维与部署
-
-  - id: content_squad
-    name: 内容运营小队
-    runtime: openclaw
-    leader: writer
-    members: [writer, analyst, reporter, tpd, multi-channel-ops, brand-compliance]
-    description: 内容创作与运营
-
-  - id: research_squad
-    name: 超级作战队
-    runtime: openclaw
-    leader: ai-researcher
-    members: [ai-researcher, ai-expert, coder-pro, solution-architect, github-agent]
-    description: AI 研究与高级开发
-
-  - id: intel_squad
-    name: 情报小队
-    runtime: openclaw
-    leader: info-agent
-    members: [info-agent, data-engineer, analyst, doc-manager]
-    description: 信息情报与数据工程
+    description: 本地 Hermes profile
 
   - id: command
     name: 指挥部
     runtime: openclaw
     leader: main
-    members: [main, pmo, hr, qiqi, skill-agent]
-    description: 全局指挥与协调
+    members: [main, pmo-agent, hr-agent, skill-agent, blue-team-agent, mimi-agent, document-manager-agent]
+    description: 千岛湖直属：指挥、PMO、人事、技能、蓝军、陪伴与文件
+
+  - id: hardware_squad
+    name: 智能硬件团队
+    runtime: openclaw
+    leader: hardware-engineer-agent
+    members: [hardware-engineer-agent, coder-agent, embedded-software-agent, structural-engineer-agent, id-designer-agent, github-agent]
+    description: 硬件组长带领电路、嵌入式、结构、ID 与开源调研
+
+  - id: content_squad
+    name: 知识内容团队
+    runtime: openclaw
+    leader: content-agent
+    members: [content-agent, writer, writer2, writer3, operations-agent, monetization-agent, image-agent, content-editor-agent]
+    description: 知识长带领写作、运营、变现、视觉与编辑
+
+  - id: finance_squad
+    name: 理财团队
+    runtime: openclaw
+    leader: investment-strategist-agent
+    members: [investment-strategist-agent, stock-agent, financial-planner-agent, data-analyst-agent, macro-observer-agent]
+    description: 投资策略与理财信息库
+
+  - id: intel_squad
+    name: 情报中心
+    runtime: openclaw
+    leader: information-agent
+    members: [information-agent, knowledge-architect-agent, tech-agent]
+    description: 情报调度、知识架构与硬件产品情报
+
+  - id: research_squad
+    name: 顶尖专家团队
+    runtime: openclaw
+    leader: research-agent
+    members: [research-agent, ai-tech-agent, superbrain-agent]
+    description: 研究负责人、AI 技术专家与超级大脑
+
+  - id: venture_squad
+    name: 创业战队
+    runtime: openclaw
+    leader: commercialization-agent
+    members: [commercialization-agent, user-experience-agent, marketing-agent, product-agent]
+    description: 商业化、用户体验、市场与产品
+
+  - id: ops_squad
+    name: 系统运维
+    runtime: openclaw
+    leader: ops-agent
+    members: [ops-agent, health-agent]
+    description: 系统运维与健康巡检

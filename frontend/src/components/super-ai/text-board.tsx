@@ -5,20 +5,9 @@ import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, t
 import { Avatar, type AvatarPhase } from "@/components/super-ai/avatar";
 import { api } from "@/lib/api";
 import type { SuperAiPending } from "@/lib/api";
+import { groupEvents, type SuperEvent } from "@/components/super-ai/event-groups";
 
-export interface SuperEvent {
-  id: string;
-  at: number;
-  request: string;
-  reply: string;
-  source?: string;
-  sessionId?: string;
-  service?: string;
-  href?: string;
-  taskId?: string;
-  taskStatus?: string;
-  followup?: string;
-}
+export type { SuperEvent };
 
 const SERVICE_LABEL: Record<string, string> = {
   tasks: "任务",
@@ -82,6 +71,17 @@ function eventSummary(ev: SuperEvent): string {
   const reply = (ev.reply || "").replace(/\s+/g, " ").trim();
   if (request && reply) return request.length > 42 ? `${request.slice(0, 41)}…` : request;
   return request || reply || "空会话";
+}
+
+function whenRange(start: number, end: number): string {
+  if (end - start < 60_000) return when(end);
+  const a = new Date(start);
+  const b = new Date(end);
+  const sameDay =
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  if (!sameDay) return `${when(start)} – ${when(end)}`;
+  const endClock = b.toLocaleString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return `${when(start)} – ${endClock}`;
 }
 
 function monthCells(year: number, month: number): Array<number | null> {
@@ -165,12 +165,13 @@ export function TextBoard({
     return set;
   }, [events]);
 
-  const visibleEvents = dayFilter
-    ? events.filter((ev) => dayKey(ev.at) === dayFilter)
-    : events;
-  const selected =
-    events.find((ev) => ev.id === selectedEventId) ||
-    visibleEvents[visibleEvents.length - 1] ||
+  const groups = useMemo(() => {
+    const visible = dayFilter ? events.filter((ev) => dayKey(ev.at) === dayFilter) : events;
+    return groupEvents(visible);
+  }, [events, dayFilter]);
+  const selectedGroup =
+    groups.find((group) => group.turns.some((ev) => ev.id === selectedEventId)) ||
+    groups[groups.length - 1] ||
     null;
 
   const todayKey = dayKey(Date.now());
@@ -424,29 +425,31 @@ export function TextBoard({
                 全部
               </button>
             ) : (
-              <span className="text-[11px] text-slate-600">{visibleEvents.length}</span>
+              <span className="text-[11px] text-slate-600">{groups.length}</span>
             )}
           </div>
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3 pb-3">
-            {visibleEvents.length === 0 ? (
+            {groups.length === 0 ? (
               <p className="px-1 text-xs leading-relaxed text-slate-500">
                 {dayFilter ? "这一天没有会话。" : "还没有完整会话。发出对话后会记在这里。"}
               </p>
             ) : (
-              [...visibleEvents].reverse().map((ev) => {
-                const active = selected?.id === ev.id;
+              [...groups].reverse().map((group) => {
+                const active = selectedGroup?.id === group.id;
+                const opener = group.turns[0];
                 return (
                   <button
-                    key={ev.id}
+                    key={opener.id}
                     type="button"
                     onClick={() => {
-                      onSelectEvent(ev.id);
+                      onSelectEvent(group.id);
                       console.info(
                         "super_ai event open",
                         JSON.stringify({
-                          id: ev.id,
-                          session_id: ev.sessionId || "",
-                          source: eventSource(ev, endpointName),
+                          id: group.id,
+                          session_id: opener.sessionId || "",
+                          source: eventSource(opener, endpointName),
+                          turns: group.turns.length,
                         })
                       );
                     }}
@@ -458,19 +461,22 @@ export function TextBoard({
                   >
                     <span className="flex items-center justify-between gap-3 text-xs">
                       <span className="text-slate-500">来自</span>
-                      <span className="truncate text-indigo-200">{eventSource(ev, endpointName)}</span>
+                      <span className="truncate text-indigo-200">{eventSource(opener, endpointName)}</span>
                     </span>
                     <span className="mt-1.5 flex items-center justify-between gap-3 text-xs">
                       <span className="text-slate-500">时间</span>
-                      <span className="text-slate-300">{when(ev.at)}</span>
+                      <span className="text-slate-300">{whenRange(group.startedAt, group.at)}</span>
                     </span>
                     <span className="mt-2 block text-[11px] text-slate-500">概要</span>
                     <span className="mt-0.5 line-clamp-2 block text-sm leading-snug text-slate-100">
-                      {eventSummary(ev)}
+                      {eventSummary(opener)}
                     </span>
-                    {ev.sessionId ? (
+                    {group.turns.length > 1 ? (
+                      <span className="mt-2 block text-[11px] text-slate-400">{group.turns.length} 轮</span>
+                    ) : null}
+                    {opener.sessionId ? (
                       <span className="mt-2 block truncate text-[10px] text-slate-600">
-                        会话 {ev.sessionId}
+                        会话 {opener.sessionId}
                       </span>
                     ) : null}
                   </button>
@@ -481,41 +487,59 @@ export function TextBoard({
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
           <p className="text-[11px] tracking-[0.18em] text-slate-500">事件详情</p>
-          {selected ? (
+          {selectedGroup ? (
             <div className="mt-3 space-y-3 text-sm leading-relaxed">
               <p className="text-xs text-slate-400">
-                {eventSource(selected, endpointName)} · {when(selected.at)}
+                {eventSource(selectedGroup.turns[0], endpointName)} ·{" "}
+                {whenRange(selectedGroup.startedAt, selectedGroup.at)}
               </p>
-              {selected.sessionId ? (
-                <p className="break-all text-[11px] text-slate-600">会话 {selected.sessionId}</p>
-              ) : null}
-              <div>
-                <p className="text-[11px] text-slate-500">请求</p>
-                <p className="mt-1 whitespace-pre-wrap text-slate-100">{selected.request}</p>
-              </div>
-              <div>
-                <p className="text-[11px] text-slate-500">回复</p>
-                <p className="mt-1 whitespace-pre-wrap text-slate-300">{selected.reply || "等待回复"}</p>
-              </div>
-              {selected.followup ? (
-                <div>
-                  <p className="text-[11px] text-slate-500">后续</p>
-                  <p className="mt-1 whitespace-pre-wrap text-slate-300">{selected.followup}</p>
-                </div>
-              ) : null}
-              {selected.taskStatus ? (
-                <p className="text-xs text-slate-400">
-                  任务 {TASK_LABEL[selected.taskStatus] || selected.taskStatus}
+              {selectedGroup.turns[0].sessionId ? (
+                <p className="break-all text-[11px] text-slate-600">
+                  会话 {selectedGroup.turns[0].sessionId}
                 </p>
               ) : null}
-              {selected.href ? (
-                <Link href={selected.href} className="inline-block text-indigo-300 underline">
-                  打开
-                </Link>
+              {selectedGroup.turns.length > 1 ? (
+                <p className="text-[11px] text-slate-500">{selectedGroup.turns.length} 轮</p>
               ) : null}
+              {selectedGroup.turns.map((turn, index) => (
+                <div
+                  key={turn.id}
+                  className={index > 0 ? "space-y-3 border-t border-slate-800 pt-3" : "space-y-3"}
+                >
+                  {selectedGroup.turns.length > 1 ? (
+                    <p className="text-[11px] text-slate-500">
+                      第 {index + 1} 轮 · {when(turn.at)}
+                    </p>
+                  ) : null}
+                  <div>
+                    <p className="text-[11px] text-slate-500">请求</p>
+                    <p className="mt-1 whitespace-pre-wrap text-slate-100">{turn.request}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] text-slate-500">回复</p>
+                    <p className="mt-1 whitespace-pre-wrap text-slate-300">{turn.reply || "等待回复"}</p>
+                  </div>
+                  {turn.followup ? (
+                    <div>
+                      <p className="text-[11px] text-slate-500">后续</p>
+                      <p className="mt-1 whitespace-pre-wrap text-slate-300">{turn.followup}</p>
+                    </div>
+                  ) : null}
+                  {turn.taskStatus ? (
+                    <p className="text-xs text-slate-400">
+                      任务 {TASK_LABEL[turn.taskStatus] || turn.taskStatus}
+                    </p>
+                  ) : null}
+                  {turn.href ? (
+                    <Link href={turn.href} className="inline-block text-indigo-300 underline">
+                      打开
+                    </Link>
+                  ) : null}
+                </div>
+              ))}
             </div>
           ) : (
-            <p className="mt-3 text-xs text-slate-500">选中上方一条请求，查看当时的对话。</p>
+            <p className="mt-3 text-xs text-slate-500">选中上方一条事件，查看这段对话。</p>
           )}
         </div>
       </aside>

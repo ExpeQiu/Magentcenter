@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
@@ -14,6 +18,9 @@ logger = logging.getLogger(__name__)
 
 STRATEGIES = ("role_first", "main_only")
 _WHEN_LIMIT = 200
+_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}$")
+_CHARTER_NAMES = ("Agent.md", "AGENTS.md", "agents.md")
+_CHARTER_LIMIT = 100_000
 
 
 def rule_key(node_id: str, runtime: str, agent_id: str) -> str:
@@ -286,3 +293,107 @@ async def save_policy(*, node_id: str, strategy: str) -> dict[str, Any]:
         await session.commit()
     logger.info("ant policy saved node=%s strategy=%s", node_id, strategy)
     return {"node_id": node_id, "strategy": strategy}
+
+
+def _inside(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _configured_openclaw_workspace(agent_id: str, config_path: Path | None) -> Path | None:
+    path = config_path or (Path.home() / ".openclaw" / "openclaw.json")
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    entries = ((data.get("agents") or {}).get("entries") or {})
+    entry = entries.get(agent_id)
+    if not isinstance(entry, dict):
+        return None
+    raw = str(entry.get("workspace") or "").strip()
+    if not raw:
+        return None
+    workspace = Path(raw).expanduser()
+    if workspace.is_dir():
+        return workspace
+    return None
+
+
+def charter_workspace(
+    runtime: str,
+    agent_id: str,
+    *,
+    openclaw_root: Path | None = None,
+    hermes_root: Path | None = None,
+    config_path: Path | None = None,
+) -> Path | None:
+    """只接受该智能体自己的工作区，不接受调用方传入的路径。"""
+    if runtime == "openclaw":
+        configured = _configured_openclaw_workspace(agent_id, config_path)
+        if configured is not None:
+            return configured
+        root = openclaw_root or (Path.home() / ".openclaw" / "agents")
+        candidate = root / agent_id
+        if candidate.is_dir() and _inside(candidate, root):
+            return candidate
+        return None
+    if runtime == "hermes":
+        root = hermes_root or Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes"))
+        for relative in (Path("profiles") / agent_id, Path("agents") / agent_id):
+            candidate = root / relative
+            if candidate.is_dir() and _inside(candidate, root):
+                return candidate
+        return None
+    return None
+
+
+def read_charter(
+    runtime: str,
+    agent_id: str,
+    *,
+    openclaw_root: Path | None = None,
+    hermes_root: Path | None = None,
+    config_path: Path | None = None,
+) -> dict[str, Any]:
+    runtime = (runtime or "").strip()
+    agent_id = (agent_id or "").strip()
+    if runtime not in ("openclaw", "hermes") or not _AGENT_ID_RE.match(agent_id):
+        raise ValueError("需要运行时和智能体")
+    workspace = charter_workspace(
+        runtime,
+        agent_id,
+        openclaw_root=openclaw_root,
+        hermes_root=hermes_root,
+        config_path=config_path,
+    )
+    found = ""
+    content = ""
+    if workspace is not None:
+        for name in _CHARTER_NAMES:
+            path = workspace / name
+            if not path.is_file() or not _inside(path, workspace):
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+            if len(content) > _CHARTER_LIMIT:
+                content = content[:_CHARTER_LIMIT] + "\n\n…（已截断）"
+            found = path.name
+            break
+    logger.info(
+        "ant charter runtime=%s agent=%s found=%s bytes=%d",
+        runtime,
+        agent_id,
+        bool(found),
+        len(content),
+    )
+    return {
+        "runtime": runtime,
+        "agent_id": agent_id,
+        "filename": found,
+        "content": content,
+        "found": bool(found),
+    }

@@ -85,6 +85,8 @@ _PROFESSIONAL = (
     "对比方案",
 )
 _ROLE_CUE = ("让", "交给", "叫", "请", "用", "找", "指定")
+_HANDOFF = ("其他智能体", "别的智能体", "另一个智能体", "其他助手", "别的助手")
+_PROMISE = ("稍等", "我去问", "去查", "问一下", "查一下", "我去看看")
 _FLEET = ("哪台设备", "设备在线", "在线设备", "多端状态", "有哪些设备")
 _OPEN_AGAIN = ("打开刚才那个", "打开刚才", "打开它")
 _HELP = ("帮助", "你是谁", "你能做什么", "你会什么")
@@ -349,6 +351,7 @@ async def handle_turn(
                 "origin": origin,
                 "dispatch": result.dispatch,
             },
+            follow_task=bool(result.task_id),
         )
     except Exception:
         logger.exception("super_ai turn record failed channel=%s", channel or "-")
@@ -681,13 +684,29 @@ def names_role(text: str, roster: list[dict]) -> bool:
 
 
 def needs_agent(text: str, roster: list[dict]) -> bool:
-    """复杂、专业，或指定了角色，才交给多端智能体。"""
+    """复杂、专业、指定了角色，或明确要求转交，才交给多端智能体。"""
     raw = (text or "").strip()
     if not raw:
         return False
+    if any(phrase in raw for phrase in _HANDOFF):
+        return True
     if names_role(raw, roster):
         return True
     return any(word in raw for word in _PROFESSIONAL)
+
+
+def promises_followup(text: str) -> bool:
+    """回复答应过一会儿再给结果。这种话不能停在口头上。"""
+    raw = text or ""
+    return any(phrase in raw for phrase in _PROMISE)
+
+
+def blocked_dispatch_reply(text: str) -> str:
+    """拦住派发时，不把「已交给」或「稍等」当成已经去办。"""
+    reply = (text or "").strip()
+    if not reply or "已交给" in reply or promises_followup(reply):
+        return "这个问题我直接回答，不派给其他智能体。"
+    return reply
 
 
 def _match_roster(roster: list[dict], node_id: str, runtime: str, agent_id: str) -> dict | None:
@@ -744,6 +763,7 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
                     "agent_id": agent_id,
                     "name": str(agent.get("name") or agent_id),
                     "local": local,
+                    "dispatch_node": node,
                 }
             )
     try:
@@ -784,6 +804,10 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
     return entries
 
 
+def _direct_reply() -> str:
+    return "没有对上职责匹配的智能体，这件事我直接回答。"
+
+
 async def _ask_model(
     run_id,
     raw,
@@ -818,17 +842,24 @@ async def _ask_model(
             history = await sessions.recent(session_id)
         except Exception:
             logger.exception("super_ai session read failed run_id=%s", run_id)
+    from app.core.dispatch_rank import prepare_shortlist, record_outcome, resolve_choice
+
+    shortlist = prepare_shortlist(raw, roster)
+    logger.info("super_ai shortlist run_id=%s kept=%d", run_id, len(shortlist))
     decision = await llm.complete(
         run_id=run_id,
         user_text=raw,
         history=history,
-        roster=roster,
+        roster=shortlist,
         knowledge=knowledge,
     )
     if decision is not None and decision.action == "dispatch" and not needs_agent(raw, roster):
-        reply = (decision.text or "").strip() or "这个问题我直接回答，不派给其他智能体。"
-        logger.info("super_ai dispatch blocked run_id=%s reason=simple", run_id)
-        return _finish(run_id, "chat", "", reply, started=started, workspace=workspace)
+        if promises_followup(decision.text or ""):
+            logger.info("super_ai dispatch allowed run_id=%s reason=promised", run_id)
+        else:
+            reply = blocked_dispatch_reply(decision.text or "")
+            logger.info("super_ai dispatch blocked run_id=%s reason=simple", run_id)
+            return _finish(run_id, "chat", "", reply, started=started, workspace=workspace)
     if decision is None or decision.action != "dispatch":
         if decision is None:
             reply = _UNKNOWN
@@ -846,8 +877,21 @@ async def _ask_model(
             started=started,
             workspace=workspace,
         )
-    hit = _match_roster(roster, decision.node_id, decision.runtime, decision.agent_id)
-    if hit is None:
+    chosen, status = resolve_choice(
+        node_id=decision.node_id,
+        runtime=decision.runtime,
+        agent_id=decision.agent_id,
+        roster=roster,
+        shortlist=shortlist,
+        text=raw,
+    )
+    logger.info(
+        "super_ai dispatch resolve run_id=%s status=%s agent=%s",
+        run_id,
+        status,
+        (chosen or {}).get("agent_id") or "-",
+    )
+    if status == "missing" or chosen is None and status != "unmatched":
         return _finish(
             run_id,
             "chat",
@@ -856,6 +900,33 @@ async def _ask_model(
             started=started,
             workspace=workspace,
         )
+    if status == "unmatched" or chosen is None:
+        return _finish(
+            run_id,
+            "chat",
+            "",
+            _direct_reply(),
+            started=started,
+            workspace=workspace,
+        )
+    rewritten_from = ""
+    if status == "rewritten":
+        rewritten_from = decision.agent_id
+        decision = type(decision)(
+            action="dispatch",
+            text=decision.text,
+            node_id=str(chosen.get("node_id") or ""),
+            runtime=str(chosen.get("runtime") or ""),
+            agent_id=str(chosen.get("agent_id") or ""),
+            prompt=decision.prompt,
+        )
+    hit = select_equivalent_node(raw, chosen, shortlist)
+    record_outcome(
+        text=raw,
+        agent_id=str(hit.get("agent_id") or ""),
+        rewritten_from=rewritten_from,
+        squad_id=str(hit.get("squad_id") or ""),
+    )
     return await _dispatch_hit(
         run_id,
         hit,
@@ -866,6 +937,28 @@ async def _ask_model(
         origin="super_ai",
         session_id=session_id,
     )
+
+
+def select_equivalent_node(text: str, chosen: dict, shortlist: list[dict]) -> dict:
+    """Balance replicas of the same role and policy within the same deployment boundary."""
+    fields = ("runtime", "agent_id", "local", "kind", "when", "priority", "score")
+    peers = [
+        entry for entry in shortlist
+        if entry.get("dispatch_node") and all(entry.get(key) == chosen.get(key) for key in fields)
+    ]
+    if not chosen.get("dispatch_node") or not peers:
+        return chosen
+    mentioned = [
+        entry for entry in peers
+        if any(
+            str(label or "").casefold() in text.casefold()
+            for label in (entry.get("node_id"), entry["dispatch_node"].get("name"))
+            if len(str(label or "")) > 1
+        )
+    ]
+    if mentioned:
+        return mentioned[0] if len(mentioned) == 1 else chosen
+    return min(peers, key=lambda entry: fleet_service.dispatch_capacity_key(entry["dispatch_node"]))
 
 
 async def _dispatch_hit(
@@ -1199,14 +1292,33 @@ def extract_result_text(raw: str) -> str:
     return "\n".join(parts).strip() or text
 
 
+def followup_reply(ack: str, status: str, output: str = "", error: str = "") -> str:
+    """任务进入终态后，给出要推回来源端的一句。还没结束，或和回执相同，则不推。"""
+    status = status or ""
+    if status == "completed":
+        text = extract_result_text(output or "") or "任务已完成。"
+    elif status in {"failed", "timeout"}:
+        text = extract_result_text(error or "") or ("任务执行超时。" if status == "timeout" else "任务失败。")
+    elif status == "cancelled":
+        text = "任务已取消。"
+    else:
+        return ""
+    text = text.strip()
+    if not text or text == (ack or "").strip():
+        return ""
+    if len(text) > 480:
+        text = text[:479] + "…"
+    return text
+
+
 def task_spoken(task) -> dict[str, str | bool]:
     """把任务状态收成设备能播的一句。未结束时只报进度。"""
     status = task.status or ""
-    done = status in ("completed", "failed", "cancelled")
+    done = status in ("completed", "failed", "cancelled", "timeout")
     if status == "completed":
         text = extract_result_text(task.output or "") or "任务已完成。"
-    elif status == "failed":
-        text = extract_result_text(task.error or "") or "任务失败。"
+    elif status in {"failed", "timeout"}:
+        text = followup_reply("", status, error=task.error or "")
     elif status == "cancelled":
         text = "任务已取消。"
     else:

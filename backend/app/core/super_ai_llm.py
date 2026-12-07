@@ -181,7 +181,10 @@ def _system_prompt(roster: list[dict[str, Any]], knowledge: list[str] | None = N
             "name": item.get("name") or "",
             "local": bool(item.get("local")),
             "kind": item.get("kind") or "",
-            "when": item.get("when") or "",
+            "squad": item.get("squad_name") or "",
+            "does": item.get("does") or item.get("when") or "",
+            "avoids": item.get("avoids") or "",
+            "why": item.get("why") or "",
             "priority": item.get("priority") or 5,
         }
         for item in roster
@@ -194,10 +197,10 @@ def _system_prompt(roster: list[dict[str, Any]], knowledge: list[str] | None = N
         "只有复杂、专业的问题，或用户指定了名册里的角色，才派发："
         '{"action":"dispatch","node_id":"...","runtime":"openclaw或hermes","agent_id":"...","prompt":"...","text":"已交给谁"}。'
         "连接、是否在线、闲聊、一句就能答的，不要 dispatch。"
-        "node_id、runtime、agent_id 必须来自下面的名册，不能编造。"
-        "when 有内容时，只有用户意图对得上才派给该智能体。同一意图多张卡时 priority 数字小的优先。"
-        "kind=main 是这台设备的主智能体，kind=sub 是子角色。能对上子角色就派子角色。"
-        "名册为空时不要 dispatch。每一轮都必须有可朗读的 text。"
+        "node_id、runtime、agent_id 必须来自下面的候选，不能编造。"
+        "候选已经按职责和小队收窄。does 对得上才派；avoids 对得上就不要派给该人。"
+        "同一小队里 priority 数字小的优先。kind=main 只在用户点名，或候选里没有更贴的子角色时使用。"
+        "候选为空时不要 dispatch。每一轮都必须有可朗读的 text。"
         "个人事实、地址、职业、日程和已有决定只依据下面的知识库原文，不要编造。"
         "知识库没有对应内容时，直接说知识库里没有。闲聊、任务和系统状态不受这条限制。"
         f"名册：{json.dumps(brief, ensure_ascii=False)}"

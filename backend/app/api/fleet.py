@@ -204,6 +204,14 @@ async def bind(req: BindRequest, request: Request):
         raise _fleet_error(e)
 
 
+@router.delete("/nodes/{node_id}/record")
+async def remove_node(node_id: str):
+    try:
+        return await fleet_service.remove_node(node_id)
+    except FleetError as e:
+        raise _fleet_error(e)
+
+
 @router.delete("/nodes/{node_id}")
 async def unbind(node_id: str):
     try:

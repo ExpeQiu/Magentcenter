@@ -734,3 +734,94 @@ def test_default_terminal_matches_ip():
     }
     assert fleet.node_matches_deployment({"id": "edge-1", "hostname": "10.0.0.8"}, ident)
     assert fleet.node_matches_deployment({"id": "box", "hostname": "10.0.0.8"}, ident)
+
+
+def test_remove_node_drops_stale_device_and_keeps_tasks(db, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(db))
+
+    async def scenario():
+        await create_tables()
+        monkeypatch.setattr(fleet.socket, "gethostname", lambda: "Mac-Studio.local")
+        monkeypatch.setattr(fleet.platform, "system", lambda: "Darwin")
+        registry = _Registry([])
+        await fleet.enroll(
+            enroll_token="secret",
+            expected_token="secret",
+            node_id="verify-cloud-smoke",
+            name="verify-cloud-smoke",
+            agents=[{"id": "main", "name": "main", "runtime": "openclaw"}],
+        )
+        await fleet.bind_selection(
+            node_id="verify-cloud-smoke",
+            name="verify-cloud-smoke",
+            picks=[{"id": "main", "runtime": "openclaw"}],
+            registry=registry,
+        )
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(
+                TaskRecord(
+                    id="task-keep",
+                    agent_id="main",
+                    runtime="openclaw",
+                    prompt="keep",
+                    status="queued",
+                    node_id="verify-cloud-smoke",
+                    created_at=datetime.utcnow(),
+                    updated_at=datetime.utcnow(),
+                )
+            )
+            await session.commit()
+
+        removed = await fleet.remove_node("verify-cloud-smoke")
+        assert removed == {"id": "verify-cloud-smoke", "removed": True}
+        assert [n["id"] for n in await fleet.list_nodes()] == []
+        async with factory() as session:
+            task = await session.get(TaskRecord, "task-keep")
+            assert task is not None
+            assert task.node_id == "verify-cloud-smoke"
+
+        await fleet.bind_selection(
+            node_id="",
+            name="本机",
+            picks=[{"id": "main", "runtime": "openclaw"}],
+            registry=_Registry([{"id": "main", "name": "main", "runtime": "openclaw", "model": ""}]),
+        )
+        with pytest.raises(fleet.FleetError):
+            await fleet.remove_node("mac-studio")
+        assert [n["id"] for n in await fleet.list_nodes()] == ["mac-studio"]
+
+    asyncio.run(scenario())
+
+
+def test_removed_peer_is_not_restored(db, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(db))
+
+    async def scenario():
+        await create_tables()
+        fleet._save_link(
+            {
+                "state": "ok",
+                "cloud_url": "http://203.0.113.10:8080",
+                "node_id": "mac-studio",
+                "peers": [
+                    {"id": "verify-cloud-smoke", "name": "verify-cloud-smoke", "agents": []},
+                    {"id": "pi", "name": "pi", "agents": []},
+                ],
+            }
+        )
+        removed = await fleet.remove_node("verify-cloud-smoke")
+        assert removed == {"id": "verify-cloud-smoke", "removed": True}
+        saved = fleet._read_link_file()
+        assert saved["removed_ids"] == ["verify-cloud-smoke"]
+        assert [peer["id"] for peer in saved["peers"]] == ["pi"]
+        brought_back = fleet.without_removed(
+            [{"id": "verify-cloud-smoke"}, {"id": "pi"}],
+            fleet._removed_ids(saved),
+        )
+        assert [peer["id"] for peer in brought_back] == ["pi"]
+        with pytest.raises(fleet.FleetError):
+            await fleet.remove_node("does-not-exist")
+        assert fleet._read_link_file()["removed_ids"] == ["verify-cloud-smoke"]
+
+    asyncio.run(scenario())

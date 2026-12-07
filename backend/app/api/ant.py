@@ -22,6 +22,17 @@ class PolicyBody(BaseModel):
     strategy: str
 
 
+@router.get("/charter")
+async def get_charter(
+    runtime: str = Query(""),
+    agent_id: str = Query(""),
+) -> dict:
+    try:
+        return ant_service.read_charter(runtime, agent_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/catalog")
 async def get_catalog(
     request: Request,

@@ -281,6 +281,11 @@ def to_info(rec: FleetNodeRecord, counts: dict[str, dict[str, int]] | None = Non
         "load": rec.load,
         "running_count": int(bucket.get("running", 0)),
         "queued_count": int(bucket.get("queued", 0)),
+        "execution_slots": (
+            get_settings().execution_slots()
+            if rec.mode == "local" and get_settings().embedded_executor_preferred()
+            else 1
+        ),
         "capabilities": capabilities_of(shown),
         "handshake": getattr(rec, "handshake_state", "") or "",
         "handshake_at": getattr(rec, "handshake_at", None),
@@ -342,6 +347,7 @@ def _with_linked_terminals(nodes: list[dict[str, Any]], ident: dict[str, Any]) -
     saved = _read_link_file()
     if str(saved.get("state") or "") != "ok":
         return nodes
+    removed = _removed_ids(saved)
     known = {str(node.get("id") or "") for node in nodes}
     merged = list(nodes)
     node_id = str(saved.get("node_id") or "").strip().lower()
@@ -367,7 +373,7 @@ def _with_linked_terminals(nodes: list[dict[str, Any]], ident: dict[str, Any]) -
         if not isinstance(peer, dict):
             continue
         peer_id = str(peer.get("id") or "").strip()
-        if not peer_id or peer_id in known:
+        if not peer_id or peer_id in known or peer_id.lower() in removed:
             continue
         agents = peer.get("agents") if isinstance(peer.get("agents"), list) else []
         caps = peer.get("capabilities") if isinstance(peer.get("capabilities"), list) else None
@@ -1013,8 +1019,15 @@ async def _pick_online_agent(runtime: str, agent_id: str, workspace_id: str = ""
     ]
     if not candidates:
         return ""
-    candidates.sort(key=lambda n: (n["running_count"], n["queued_count"], n["id"]))
-    return candidates[0]["id"]
+    return min(candidates, key=dispatch_capacity_key)["id"]
+
+
+def dispatch_capacity_key(node: dict) -> tuple[bool, float, float, str]:
+    """Prefer free slots, then compare queue depth and occupied slots per capacity."""
+    slots = max(1, int(node.get("execution_slots") or 1))
+    running = int(node.get("running_count") or 0)
+    queued = int(node.get("queued_count") or 0)
+    return running >= slots, queued / slots, running / slots, str(node.get("id") or "")
 
 
 async def scan_host(registry: Any) -> dict[str, Any]:
@@ -1157,6 +1170,81 @@ async def unbind_node(node_id: str) -> dict[str, Any]:
         info = to_info(row)
     logger.info("fleet unbound node=%s", node_id)
     return info
+
+
+def _removed_ids(saved: dict[str, Any]) -> set[str]:
+    raw = saved.get("removed_ids")
+    if not isinstance(raw, list):
+        return set()
+    return {str(item).strip().lower() for item in raw if str(item).strip()}
+
+
+def without_removed(peers: list[Any], removed: set[str]) -> list[Any]:
+    if not removed:
+        return peers
+    return [
+        peer
+        for peer in peers
+        if not (
+            isinstance(peer, dict)
+            and str(peer.get("id") or "").strip().lower() in removed
+        )
+    ]
+
+
+def _peer_listed(node_id: str) -> bool:
+    saved = _read_link_file()
+    peers = saved.get("peers")
+    if not isinstance(peers, list):
+        return False
+    return any(
+        isinstance(peer, dict) and str(peer.get("id") or "").strip().lower() == node_id
+        for peer in peers
+    )
+
+
+def _remember_removed(node_id: str) -> bool:
+    """记下已删除的其他端，避免云端名册刷新时把它刷回来。"""
+    if not link_path().is_file():
+        return False
+    saved = _read_link_file()
+    peers = saved.get("peers")
+    kept = without_removed(peers, {node_id}) if isinstance(peers, list) else peers
+    dropped = isinstance(peers, list) and isinstance(kept, list) and len(kept) != len(peers)
+    removed = _removed_ids(saved)
+    removed.add(node_id)
+    saved["removed_ids"] = sorted(removed)
+    if isinstance(kept, list):
+        saved["peers"] = kept
+    _save_link(saved)
+    return dropped or True
+
+
+async def remove_node(node_id: str) -> dict[str, Any]:
+    """从云端名册去掉一台其他端。不删任务和产物，本机不能删。"""
+    node_id = (node_id or "").strip().lower()
+    if not node_id:
+        raise FleetError("设备不存在")
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(FleetNodeRecord, node_id)
+        if row is not None:
+            info = to_info(row)
+            if info.get("mode") == "local" or node_matches_deployment(info, deployment_identity()):
+                raise FleetError("本机不能从名单移除")
+            await session.delete(row)
+            await session.commit()
+            deleted = True
+        else:
+            deleted = False
+    listed = _peer_listed(node_id)
+    if not deleted and not listed:
+        raise FleetError(f"设备不存在: {node_id}")
+    dropped = _remember_removed(node_id)
+    if not deleted and not dropped:
+        raise FleetError(f"设备不存在: {node_id}")
+    logger.info("fleet removed node=%s deleted=%s link_peer=%s", node_id, deleted, dropped)
+    return {"id": node_id, "removed": True}
 
 
 async def claim(token: str) -> dict[str, Any] | None:
@@ -1531,6 +1619,7 @@ async def link_status(workspace_id: str = "", env_cloud_url: str = "") -> dict[s
         return view
     refreshed = await _pull_remote_peers(view["cloud_url"], exclude=view["node_id"])
     if refreshed is not None:
+        refreshed = without_removed(refreshed, _removed_ids(saved))
         view["peers"] = refreshed
         saved["peers"] = refreshed
         _save_link(saved)

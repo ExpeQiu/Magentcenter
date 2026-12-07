@@ -65,18 +65,15 @@ async def recent(session_id: str) -> list[dict[str, str]]:
     key = (session_id or "").strip()
     if not key:
         return []
-    cached = list(_load().get(key) or [])
-    if cached:
-        return cached
-    # 回退到 DB conversations
     try:
         from app.core.work_items import list_conversation_messages
 
-        rows = await list_conversation_messages(key, limit=_LIMIT * 2)
-        return [{"role": r["role"], "text": r["content"]} for r in rows if r.get("content")]
+        rows = await list_conversation_messages(key, limit=_LIMIT, latest=True)
+        if rows:
+            return [{"role": r["role"], "text": r["content"]} for r in rows if r.get("content")][-_LIMIT:]
     except Exception:
         logger.exception("super_ai session db load failed session=%s", key[:12])
-        return []
+    return list(_load().get(key) or [])
 
 
 async def remember(session_id: str, user_text: str, reply: str) -> None:

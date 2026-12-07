@@ -139,6 +139,9 @@ async def lifespan(app: FastAPI):
 
         while True:
             try:
+                from app.core.super_ai_delivery import deliver_pending
+
+                await deliver_pending()
                 await dispatch_pending()
             except Exception:
                 logger.exception("outbox dispatch failed")

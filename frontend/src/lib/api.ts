@@ -29,6 +29,7 @@ import type {
   SwarmGraph,
   SystemStatus,
   AntCatalog,
+  AntCharter,
   FleetAgent,
   FleetLink,
   FleetNode,
@@ -173,6 +174,10 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  antCharter: (runtime: string, agentId: string) =>
+    request<AntCharter>(
+      `/api/ant/charter?runtime=${encodeURIComponent(runtime)}&agent_id=${encodeURIComponent(agentId)}`
+    ),
   antCatalog: (workspaceId = "") => {
     const q = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : "";
     return request<AntCatalog>(`/api/ant/catalog${q}`);
@@ -221,6 +226,11 @@ export const api = {
   fleetUnbind: (nodeId: string) =>
     request<FleetNode | { id: string; removed: boolean }>(
       `/api/fleet/nodes/${encodeURIComponent(nodeId)}`,
+      { method: "DELETE" }
+    ),
+  fleetRemove: (nodeId: string) =>
+    request<{ id: string; removed: boolean }>(
+      `/api/fleet/nodes/${encodeURIComponent(nodeId)}/record`,
       { method: "DELETE" }
     ),
   fleetLink: (workspaceId = "") => {

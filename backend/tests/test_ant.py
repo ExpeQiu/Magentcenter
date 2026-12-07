@@ -83,3 +83,28 @@ def test_api_is_mounted():
 
     paths = {route.path for route in router.routes}
     assert "/api/ant/catalog" in paths
+    assert "/api/ant/charter" in paths
+
+
+def test_read_charter_uses_agent_workspace_only(tmp_path):
+    workspace = tmp_path / "agents" / "main"
+    workspace.mkdir(parents=True)
+    (workspace / "AGENTS.md").write_text("# 指挥官\n负责调度\n", encoding="utf-8")
+    outside = tmp_path / "secret.md"
+    outside.write_text("nope", encoding="utf-8")
+
+    found = ant.read_charter("openclaw", "main", openclaw_root=tmp_path / "agents", config_path=tmp_path / "missing.json")
+    assert found["found"] is True
+    assert found["filename"] == "AGENTS.md"
+    assert "负责调度" in found["content"]
+
+    missing = ant.read_charter("openclaw", "qa", openclaw_root=tmp_path / "agents", config_path=tmp_path / "missing.json")
+    assert missing["found"] is False
+    assert missing["content"] == ""
+
+    try:
+        ant.read_charter("openclaw", "../secret", openclaw_root=tmp_path / "agents")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("agent id with a path separator must be rejected")

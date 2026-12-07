@@ -158,6 +158,7 @@ class DelegationRequest(BaseModel):
 
 class ClaimRequest(BaseModel):
     protocol_version: int = 2
+    fenced_start: bool = False
     task_id: str = ""
     delegation_id: str = ""
     attempt: int = 1
@@ -435,7 +436,7 @@ async def claim_next_command(
     node = await _node_from_token(x_node_token)
     if node.role not in _CLAIM_ROLES:
         raise HTTPException(status_code=403, detail="role cannot claim executions")
-    claimed = await claim_next(node.node_id)
+    claimed = await claim_next(node.node_id, fenced_start=body.fenced_start)
     if claimed is None:
         return {"accepted": False, "task": None}
     return claimed
@@ -752,24 +753,34 @@ async def work_item_deliveries(work_item_id: str) -> dict:
 
 
 @router.post("/executions/{execution_id}/lease")
-async def execution_lease(execution_id: str, req: LeaseRequest) -> dict:
+async def execution_lease(
+    execution_id: str, req: LeaseRequest, x_node_token: str = Header(default=""),
+) -> dict:
     _check_protocol(req.protocol_version)
+    node = await _node_from_token(x_node_token)
+    if node.role not in _CLAIM_ROLES:
+        raise HTTPException(status_code=403, detail="role cannot renew execution leases")
     from app.core.execution import ClaimError, renew_lease
 
     try:
-        return await renew_lease(execution_id, generation=req.assignment_generation)
+        return await renew_lease(execution_id, generation=req.assignment_generation, node_id=node.node_id)
     except ClaimError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.post("/executions/{execution_id}/delivery-ack")
-async def execution_delivery_ack(execution_id: str, req: DeliveryAckRequest) -> dict:
+async def execution_delivery_ack(
+    execution_id: str, req: DeliveryAckRequest, x_node_token: str = Header(default=""),
+) -> dict:
     _check_protocol(req.protocol_version)
+    node = await _node_from_token(x_node_token)
+    if node.role not in _CLAIM_ROLES:
+        raise HTTPException(status_code=403, detail="role cannot acknowledge executions")
     from app.core.execution import ClaimError, set_delivery_ack
 
     try:
         await set_delivery_ack(
-            execution_id, req.ack, generation=req.assignment_generation
+            execution_id, req.ack, generation=req.assignment_generation, node_id=node.node_id
         )
     except ClaimError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

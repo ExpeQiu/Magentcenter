@@ -256,10 +256,55 @@ def _scan_openclaw() -> list[dict]:
     return agents
 
 
+_HERMES_PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def hermes_executable() -> str | None:
+    """systemd 用户服务的 PATH 不含 ~/.local/bin，不能只靠命令名。"""
+    configured = os.environ.get("HERMES_EXECUTABLE", "").strip()
+    if configured and Path(configured).is_file():
+        return configured
+    found = shutil.which("hermes")
+    if found:
+        return found
+    home = Path.home()
+    for candidate in (
+        home / ".local" / "bin" / "hermes",
+        home / ".hermes" / "hermes-agent" / "venv" / "bin" / "hermes",
+        home / ".hermes" / "hermes-agent" / ".venv" / "bin" / "hermes",
+    ):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def hermes_profile(agent: str) -> str:
+    """只把 Hermes 认的配置名传进去。名册里的「Iot bot」这类名字会被 CLI 当成子命令。"""
+    profile = (agent or "").strip()
+    if not profile or profile == "default" or not _HERMES_PROFILE_RE.match(profile):
+        return ""
+    return profile
+
+
+def hermes_command(agent: str, prompt: str) -> list[str] | None:
+    executable = hermes_executable()
+    if not executable:
+        return None
+    command = [executable]
+    profile = hermes_profile(agent)
+    if profile:
+        command.extend(["--profile", profile])
+    elif (agent or "").strip() and (agent or "").strip() != "default":
+        logger.info("hermes profile skipped agent=%s reason=invalid-id", agent)
+    command.extend(["chat", "-q", prompt, "--quiet", "--source", "tool", "--accept-hooks"])
+    return command
+
+
 def _scan_hermes() -> list[dict]:
-    if not shutil.which("hermes"):
+    executable = hermes_executable()
+    if not executable:
         return []
-    text = _run_scan(["hermes", "profile", "list"])
+    text = _run_scan([executable, "profile", "list"])
     agents: list[dict] = []
     seen: set[str] = set()
     for line in text.splitlines():
@@ -374,10 +419,17 @@ def run_local(task: dict, mock: bool) -> dict:
 
     full = f"{system_prompt}\n\n{prompt}".strip() if system_prompt else prompt
     if runtime == "hermes":
-        commands = [["hermes"]]
-        if agent and agent != "default":
-            commands[0].extend(["--profile", agent])
-        commands[0].extend(["chat", "-q", full, "--quiet", "--source", "tool", "--accept-hooks"])
+        command = hermes_command(agent, full)
+        if not command:
+            logger.error("hermes executable missing task=%s", task.get("id"))
+            return {
+                "status": "failed",
+                "output": "",
+                "error": "hermes not found",
+                "duration_ms": 0,
+            }
+        logger.info("hermes execute task=%s executable=%s profile=%s", task.get("id"), command[0], hermes_profile(agent) or "default")
+        commands = [command]
     else:
         use_local = not openclaw_gateway_running()
         commands = [openclaw_command(task, full, local=use_local)]

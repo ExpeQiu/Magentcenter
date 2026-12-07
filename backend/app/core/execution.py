@@ -10,7 +10,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.autonomy_state import reduce_outcome
@@ -31,6 +31,8 @@ _CLOSED_TASK = {"completed", "failed", "cancelled", "timeout", "succeeded"}
 _TERMINAL_EXECUTION = {"succeeded", "failed", "stopped"}
 CLAIM_TTL = timedelta(hours=24)
 LEASE_TTL = timedelta(minutes=5)
+FENCED_NODE_HANDLE = "node-agent-fenced"
+MAX_UNSTARTED_ATTEMPTS = 2
 
 
 class ClaimError(ValueError):
@@ -228,7 +230,7 @@ async def _authorize_claim(
     return task, delegation, existing
 
 
-async def claim_next(node_id: str) -> dict | None:
+async def claim_next(node_id: str, *, fenced_start: bool = False) -> dict | None:
     """领取下一条排队给本节点的本地任务（外置 Node Agent 主路径）。"""
     ident = load_or_create_identity()
     factory = get_session_factory()
@@ -238,24 +240,16 @@ async def claim_next(node_id: str) -> dict | None:
                 select(TaskRecord)
                 .where(TaskRecord.status == "queued")
                 .where(TaskRecord.owner_center_id.in_([ident.center_id, ""]))
+                .where(TaskRecord.node_id.in_([node_id, "", "local"]))
+                .where(~select(ExecutionRecord.id).where(
+                    ExecutionRecord.task_id == TaskRecord.id,
+                    ExecutionRecord.status.in_(_LIVE | {"unknown"}),
+                ).exists())
                 .order_by(TaskRecord.created_at.asc())
                 .limit(20)
             )
         ).scalars().all()
         for task in rows:
-            assigned = (task.node_id or "").strip()
-            if assigned and assigned != node_id and assigned.lower() != "local":
-                continue
-            live = (
-                await session.execute(
-                    select(ExecutionRecord).where(
-                        ExecutionRecord.task_id == task.id,
-                        ExecutionRecord.status.in_(_LIVE | {"unknown"}),
-                    )
-                )
-            ).scalars().first()
-            if live is not None:
-                continue
             # Mandate：有 WorkItem 时须允许 task.execute
             from app.models.db import WorkItemRecord
             from app.domain.superagent import mandate as mandate_svc
@@ -274,7 +268,17 @@ async def claim_next(node_id: str) -> dict | None:
                         work.id,
                     )
                     continue
+            previous = (
+                await session.execute(
+                    select(ExecutionRecord).where(ExecutionRecord.task_id == task.id)
+                    .order_by(ExecutionRecord.attempt.desc()).limit(1)
+                )
+            ).scalar_one_or_none()
+            if previous is not None and (previous.status != "reclaimed" or not fenced_start):
+                continue
+            attempt = previous.attempt + 1 if previous else 1
             task.node_id = node_id
+            task.lifecycle_status = ""
             task.updated_at = _now()
             execution_id = str(uuid.uuid4())
             session.add(
@@ -283,16 +287,21 @@ async def claim_next(node_id: str) -> dict | None:
                     task_id=task.id,
                     owner_center_id=ident.center_id,
                     node_id=node_id,
-                    attempt=1,
-                    dedupe_key=_dedupe_key(task.id, "", 1),
+                    attempt=attempt,
+                    dedupe_key=_dedupe_key(task.id, "", attempt),
                     status="accepted",
                     runtime=task.runtime or "",
                     agent_id=task.agent_id or "",
+                    handle_kind=FENCED_NODE_HANDLE if fenced_start else "",
                     lease_expires_at=_now() + LEASE_TTL,
-                    assignment_generation=1,
+                    assignment_generation=attempt,
                 )
             )
-            await session.commit()
+            try:
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                return None
             logger.info(
                 "claim_next accepted node_id=%s task_id=%s execution_id=%s",
                 node_id,
@@ -304,8 +313,8 @@ async def claim_next(node_id: str) -> dict | None:
                 "task_id": task.id,
                 "execution_id": execution_id,
                 "delegation_id": "",
-                "attempt": 1,
-                "assignment_generation": 1,
+                "attempt": attempt,
+                "assignment_generation": attempt,
                 "status": "accepted",
                 "runtime": task.runtime or "",
                 "agent_id": task.agent_id or "",
@@ -573,6 +582,8 @@ async def recover() -> int:
             await session.execute(select(ExecutionRecord).where(ExecutionRecord.status.in_(_LIVE)))
         ).scalars().all()
         for row in rows:
+            if row.handle_kind == FENCED_NODE_HANDLE and row.lease_expires_at is not None:
+                continue
             row.status = "unknown"
             row.updated_at = _now()
             task = await session.get(TaskRecord, row.task_id)
@@ -602,14 +613,38 @@ def reconcile_handle(saved_status: str, handle_alive: bool) -> str:
 _DELIVERY_ACKS = {"received", "applied", "result_persisted"}
 
 
-async def renew_lease(execution_id: str, *, generation: int | None = None) -> dict:
+async def renew_lease(
+    execution_id: str, *, generation: int | None = None, node_id: str = "",
+) -> dict:
     """续约租约。generation 不匹配则拒绝（fencing）。"""
     factory = get_session_factory()
     async with factory() as session:
         row = await session.get(ExecutionRecord, execution_id)
         if row is None:
             raise ClaimError("execution not found", 404)
+        if node_id and row.node_id != node_id:
+            raise ClaimError("execution belongs to another node", 403)
         current = int(row.assignment_generation or 1)
+        if row.handle_kind == FENCED_NODE_HANDLE:
+            if generation != current or row.status not in _LIVE:
+                raise ClaimError("assignment is closed or stale", 409)
+            now = _now()
+            renewed = await session.execute(
+                update(ExecutionRecord).where(
+                    ExecutionRecord.id == execution_id,
+                    ExecutionRecord.status.in_(_LIVE),
+                    ExecutionRecord.assignment_generation == current,
+                    ExecutionRecord.lease_expires_at > now,
+                ).values(lease_expires_at=now + LEASE_TTL, updated_at=now)
+            )
+            if not renewed.rowcount:
+                raise ClaimError("lease expired", 409)
+            await session.commit()
+            return {
+                "execution_id": execution_id,
+                "assignment_generation": current,
+                "lease_expires_at": (now + LEASE_TTL).isoformat() + "Z",
+            }
         if generation is not None and int(generation) != current:
             logger.info(
                 "lease rejected stale generation execution_id=%s got=%s want=%s",
@@ -648,6 +683,7 @@ async def set_delivery_ack(
     ack: str,
     *,
     generation: int | None = None,
+    node_id: str = "",
 ) -> None:
     """ACK 三分：received → applied → result_persisted。迟到旧代次拒绝。"""
     if ack not in _DELIVERY_ACKS:
@@ -657,7 +693,36 @@ async def set_delivery_ack(
         row = await session.get(ExecutionRecord, execution_id)
         if row is None:
             raise ClaimError("execution not found", 404)
+        if node_id and row.node_id != node_id:
+            raise ClaimError("execution belongs to another node", 403)
         current = int(row.assignment_generation or 1)
+        if row.handle_kind == FENCED_NODE_HANDLE:
+            if generation != current or ack == "result_persisted":
+                raise ClaimError("assignment is stale or invalid", 409)
+            now = _now()
+            previous_acks = ("", "received") if ack == "received" else ("received",)
+            confirmed = await session.execute(
+                update(ExecutionRecord).where(
+                    ExecutionRecord.id == execution_id,
+                    ExecutionRecord.assignment_generation == current,
+                    ExecutionRecord.status == "accepted",
+                    ExecutionRecord.delivery_ack.in_(previous_acks),
+                    ExecutionRecord.lease_expires_at > now,
+                ).values(delivery_ack=ack, status="running" if ack == "applied" else "accepted", updated_at=now)
+            )
+            if not confirmed.rowcount:
+                raise ClaimError("assignment cannot start or receive ACK", 409)
+            if ack == "applied":
+                started = await session.execute(
+                    update(TaskRecord).where(
+                        TaskRecord.id == row.task_id, TaskRecord.status == "queued",
+                        TaskRecord.cancel_requested_at.is_(None),
+                    ).values(status="running", updated_at=now)
+                )
+                if not started.rowcount:
+                    raise ClaimError("task is cancelled or closed", 409)
+            await session.commit()
+            return
         if generation is not None and int(generation) != current:
             raise ClaimError("stale assignment generation", 409)
         if row.lease_expires_at and row.lease_expires_at < _now() and ack != "result_persisted":
@@ -730,6 +795,8 @@ async def finish_execution(
         row = None
         if execution_id:
             row = await session.get(ExecutionRecord, execution_id)
+            if row is None or row.task_id != task_id:
+                raise ClaimError("execution does not belong to task", 409)
         if row is None:
             row = (
                 await session.execute(
@@ -742,7 +809,26 @@ async def finish_execution(
             if row.node_id and row.node_id != node_id:
                 raise ClaimError("execution belongs to another node", 403)
             current = int(row.assignment_generation or 1)
-            if generation is not None and int(generation) != current:
+            if row.handle_kind == FENCED_NODE_HANDLE:
+                if not execution_id or generation != current or row.status == "reclaimed":
+                    raise ClaimError("stale assignment generation", 409)
+                if row.delivery_ack == "result_persisted" and task.status == status:
+                    return {"task_id": task_id, "execution_id": row.id, "status": task.status, "duplicate": True}
+                finished = await session.execute(
+                    update(ExecutionRecord).where(
+                        ExecutionRecord.id == execution_id,
+                        ExecutionRecord.assignment_generation == current,
+                        ExecutionRecord.status.in_({"running", "unknown"}),
+                        ExecutionRecord.delivery_ack == "applied",
+                    ).values(status=exec_status, delivery_ack="result_persisted", updated_at=_now())
+                )
+                if not finished.rowcount:
+                    await session.refresh(row)
+                    await session.refresh(task)
+                    if row.delivery_ack == "result_persisted" and task.status == status:
+                        return {"task_id": task_id, "execution_id": row.id, "status": task.status, "duplicate": True}
+                    raise ClaimError("assignment is closed or never started", 409)
+            elif generation is not None and int(generation) != current:
                 raise ClaimError("stale assignment generation", 409)
             row.status = exec_status
             row.delivery_ack = "result_persisted"
@@ -788,3 +874,38 @@ async def finish_execution(
         generation,
     )
     return {"task_id": task_id, "execution_id": execution_id, "status": status}
+
+
+async def reclaim_unstarted(execution_id: str, expired_before: datetime) -> bool:
+    """Reclaim only workers that are required to obtain a start ACK before launching."""
+    factory = get_session_factory()
+    async with factory() as session:
+        revoked = await session.execute(
+            update(ExecutionRecord).where(
+                ExecutionRecord.id == execution_id,
+                ExecutionRecord.handle_kind == FENCED_NODE_HANDLE,
+                ExecutionRecord.status == "accepted",
+                ExecutionRecord.delivery_ack.in_(("", "received")),
+                ExecutionRecord.lease_expires_at < expired_before,
+                ExecutionRecord.attempt < MAX_UNSTARTED_ATTEMPTS,
+            ).values(
+                status="reclaimed",
+                assignment_generation=ExecutionRecord.assignment_generation + 1,
+                updated_at=_now(),
+            ).returning(ExecutionRecord.task_id)
+        )
+        task_id = revoked.scalar_one_or_none()
+        if task_id is None:
+            return False
+        waiting = await session.execute(
+            update(TaskRecord).where(
+                TaskRecord.id == task_id,
+                TaskRecord.status == "queued",
+                TaskRecord.cancel_requested_at.is_(None),
+            ).values(lifecycle_status="", updated_at=_now())
+        )
+        if not waiting.rowcount:
+            return False
+        await session.commit()
+    logger.info("reclaimed unstarted task_id=%s execution_id=%s", task_id, execution_id)
+    return True

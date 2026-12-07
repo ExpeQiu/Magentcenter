@@ -77,7 +77,7 @@ class CoreClient:
         data = self._request(
             "POST",
             "/api/v2/commands/claim-next",
-            {"protocol_version": 2},
+            {"protocol_version": 2, "fenced_start": True},
         )
         if not data or not data.get("accepted"):
             return None
@@ -180,6 +180,36 @@ def _lease_loop(client: CoreClient, execution_id: str, generation: int, stop: th
             logger.exception("lease renew failed execution_id=%s", execution_id)
 
 
+def persist_result(body: dict) -> Path:
+    directory = _data_dir() / "node-agent-results"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / f"{body['execution_id']}.json"
+    tmp = path.with_suffix(".tmp")
+    descriptor = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        json.dump(body, output, ensure_ascii=False)
+        output.flush()
+        os.fsync(output.fileno())
+    tmp.replace(path)
+    return path
+
+
+def deliver_result(client: CoreClient, path: Path) -> None:
+    try:
+        client.finish(json.loads(path.read_text(encoding="utf-8")))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            path.rename(path.with_suffix(".rejected"))
+            logger.error("result rejected; retained for audit: %s", path.name)
+            return
+        logger.warning("result waiting for delivery: %s (HTTP %s)", path.name, exc.code)
+        return
+    except (OSError, TimeoutError):
+        logger.warning("result waiting for delivery: %s", path.name)
+        return
+    path.unlink(missing_ok=True)
+
+
 def run_once(client: CoreClient, mock: bool, allowed_roots: list[Path]) -> bool:
     task = client.claim_next()
     if not task:
@@ -194,42 +224,30 @@ def run_once(client: CoreClient, mock: bool, allowed_roots: list[Path]) -> bool:
         task.get("agent_id"),
         task.get("runtime"),
     )
-    try:
-        client.delivery_ack(execution_id, "received", generation)
-    except Exception:
-        logger.exception("delivery_ack received failed")
+    # The coordinator's applied ACK grants execution authority.
+    client.delivery_ack(execution_id, "received", generation)
+    client.delivery_ack(execution_id, "applied", generation)
     stop = threading.Event()
-    if execution_id:
-        threading.Thread(
-            target=_lease_loop,
-            args=(client, execution_id, generation, stop),
-            daemon=True,
-        ).start()
-    started = time.time()
+    threading.Thread(
+        target=_lease_loop, args=(client, execution_id, generation, stop), daemon=True,
+    ).start()
+    started = time.monotonic()
     try:
-        client.delivery_ack(execution_id, "applied", generation)
-    except Exception:
-        logger.exception("delivery_ack applied failed")
-    status, output, error = execute_task(task, mock=mock, allowed_roots=allowed_roots)
-    stop.set()
-    duration_ms = int((time.time() - started) * 1000)
-    try:
-        client.finish(
-            {
-                "protocol_version": 2,
-                "task_id": task_id,
-                "execution_id": execution_id,
-                "status": status,
-                "output": output,
-                "error": error,
-                "duration_ms": duration_ms,
-                "assignment_generation": generation,
-            }
-        )
-    except urllib.error.HTTPError as exc:
-        if exc.code == 409:
-            logger.error("finish rejected stale/closed task_id=%s code=409", task_id)
-        raise
+        status, output, error = execute_task(task, mock=mock, allowed_roots=allowed_roots)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        result = persist_result({
+            "protocol_version": 2,
+            "task_id": task_id,
+            "execution_id": execution_id,
+            "status": status,
+            "output": output,
+            "error": error,
+            "duration_ms": duration_ms,
+            "assignment_generation": generation,
+        })
+    finally:
+        stop.set()
+    deliver_result(client, result)
     logger.info("finished task_id=%s status=%s duration_ms=%s", task_id, status, duration_ms)
     return True
 
@@ -292,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
 
     while True:
         try:
+            for result in sorted((_data_dir() / "node-agent-results").glob("*.json")):
+                deliver_result(client, result)
             did = run_once(client, mock=args.mock, allowed_roots=allowed)
         except Exception:
             logger.exception("run_once failed")

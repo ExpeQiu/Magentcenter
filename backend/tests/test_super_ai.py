@@ -455,13 +455,20 @@ def test_simple_question_blocks_model_dispatch(monkeypatch):
 
 
 def test_named_role_still_dispatches(monkeypatch):
-    from app.core.super_ai import needs_agent
+    from app.core.super_ai import blocked_dispatch_reply, followup_reply, needs_agent, promises_followup
 
     roster = [{"name": "远方", "agent_id": "h1", "runtime": "hermes"}]
     assert needs_agent("让远方整理纪要", roster) is True
     assert needs_agent("请远方做一份持仓分析", roster) is True
     assert needs_agent("看看连接状态", roster) is False
     assert needs_agent("今天天气怎么样", roster) is False
+    assert needs_agent("你可以找其他智能体帮忙", roster) is True
+    assert needs_agent("让别的助手去查", roster) is True
+    assert promises_followup("明天天气我去问一下，稍等。") is True
+    assert "稍等" not in blocked_dispatch_reply("明天天气我去问一下，稍等。")
+    assert "已交给" not in blocked_dispatch_reply("好的，已交给 Hermes 查询天气。")
+    assert followup_reply("已交给 Hermes。", "running", "宁波明天多云") == ""
+    assert followup_reply("已交给 Hermes。", "completed", "宁波明天多云") == "宁波明天多云"
 
 
 def test_session_keeps_recent_turns(monkeypatch, tmp_path):

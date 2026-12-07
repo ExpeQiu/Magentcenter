@@ -1,6 +1,7 @@
 """连接器包：节点标识与扫描解析，不连云端。"""
 
 import json
+from pathlib import Path
 
 import hashlib
 import hmac
@@ -10,6 +11,7 @@ from agentcenter_fleet.edge import (
     _agents_from_openclaw_text,
     gateway_blocks_local,
     handshake_proof,
+    hermes_command,
     openclaw_command,
     slug_node_id,
 )
@@ -108,6 +110,43 @@ def test_flush_retries_network_failure_and_stops_on_reject(tmp_path):
     sent, held = flush_pending(Reject(), store)
     assert (sent, held) == (0, 0)
     assert store.pending() == []
+
+
+def test_hermes_command_finds_home_binary_and_skips_invalid_profile(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    binary = home / ".local" / "bin" / "hermes"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr("agentcenter_fleet.edge.Path.home", lambda: home)
+    monkeypatch.delenv("HERMES_EXECUTABLE", raising=False)
+    monkeypatch.setattr("agentcenter_fleet.edge.shutil.which", lambda _name: None)
+
+    command = hermes_command("Iot bot", "明天天气怎么样")
+
+    assert command is not None
+    assert command[0] == str(binary)
+    assert "--profile" not in command
+    assert command[command.index("-q") + 1] == "明天天气怎么样"
+
+
+def test_hermes_command_keeps_valid_profile(tmp_path, monkeypatch):
+    binary = tmp_path / "hermes"
+    binary.write_text("#!/bin/sh\n")
+    monkeypatch.setenv("HERMES_EXECUTABLE", str(binary))
+
+    command = hermes_command("coder", "检查")
+
+    assert command is not None
+    assert command[1:3] == ["--profile", "coder"]
+
+
+def test_hermes_command_missing_binary(monkeypatch):
+    monkeypatch.delenv("HERMES_EXECUTABLE", raising=False)
+    monkeypatch.setattr("agentcenter_fleet.edge.shutil.which", lambda _name: None)
+    monkeypatch.setattr("agentcenter_fleet.edge.Path.home", lambda: Path("/no/such/home"))
+
+    assert hermes_command("default", "检查") is None
 
 
 def test_openclaw_json_entries():

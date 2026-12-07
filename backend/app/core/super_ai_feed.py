@@ -80,10 +80,11 @@ async def turn_cards(*, profile: str, limit: int = 80) -> list[SuperAiTurnCard]:
         if prev is not None:
             prev_detail = prev.detail if isinstance(prev.detail, dict) else {}
             prev_reply = str(prev_detail.get("reply") or "")
+        reply = str(detail.get("reply") or "")
         if prev is None:
             chosen[key] = row
             order.append(key)
-        elif str(detail.get("reply") or "") and not prev_reply:
+        elif reply and (not prev_reply or detail.get("followup")):
             chosen[key] = row
     picked = [chosen[key] for key in order][-limit:]
     cards: list[SuperAiTurnCard] = []
@@ -112,6 +113,9 @@ def merge_cards(local: list[SuperAiTurnCard], remote: list[SuperAiTurnCard]) -> 
     by_id: dict[str, SuperAiTurnCard] = {}
     for card in [*local, *remote]:
         current = by_id.get(card.id)
-        if current is None or (card.reply and not current.reply):
+        terminal = {"completed", "failed", "cancelled", "timeout"}
+        if current is None or (card.reply and not current.reply) or (
+            card.task_status in terminal and current.task_status not in terminal
+        ):
             by_id[card.id] = card
     return sorted(by_id.values(), key=lambda card: card.at)[-80:]

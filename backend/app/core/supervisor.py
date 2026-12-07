@@ -63,7 +63,10 @@ async def _open_attention(
 
 
 async def run_once() -> dict:
+    from app.core.execution import reclaim_unstarted
+
     opened = 0
+    reclaimed = 0
     factory = get_session_factory()
     async with factory() as session:
         pending = (
@@ -103,6 +106,9 @@ async def run_once() -> dict:
                 )
                 opened += 1
             elif row.lease_expires_at and row.lease_expires_at < _now() - _LEASE_GRACE:
+                if await reclaim_unstarted(row.id, _now() - _LEASE_GRACE):
+                    reclaimed += 1
+                    continue
                 key = f"lease_expired:{row.id}:{row.assignment_generation}"
                 await _open_attention(
                     dedupe_key=key,
@@ -116,7 +122,7 @@ async def run_once() -> dict:
     # 语义 Watchdog 占位：本阶段不扩权，只记日志
     if opened:
         logger.info("supervisor tick opened=%s", opened)
-    return {"opened": opened}
+    return {"opened": opened, "reclaimed": reclaimed}
 
 
 async def list_open(limit: int = 50) -> list[dict]:

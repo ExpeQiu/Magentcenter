@@ -204,6 +204,28 @@ export function FleetPage() {
     }
   };
 
+  const removeDevice = async (id: string, name: string) => {
+    if (!window.confirm(`从名单移除「${name}」？任务和产物会保留。设备再连接时会重新出现。`)) return;
+    setMsg("");
+    try {
+      await api.fleetRemove(id);
+      setMsg(`已移除 ${name}`);
+      setPicked((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      setLink((prev) =>
+        prev ? { ...prev, peers: prev.peers.filter((peer) => peer.id !== id) } : prev
+      );
+      setGraphId((cur) => (cur === id || cur.startsWith(`${id}::`) ? "cloud" : cur));
+      refresh();
+    } catch (err) {
+      console.error(err);
+      setMsg(err instanceof Error ? err.message : "移除失败");
+    }
+  };
+
   const toggle = (list: string[], key: string, on: boolean) =>
     on ? Array.from(new Set([...list, key])) : list.filter((item) => item !== key);
 
@@ -326,6 +348,7 @@ export function FleetPage() {
           onBindLocal={bindLocal}
           onBindNode={bindNode}
           onUnbind={unbind}
+          onRemove={removeDevice}
           onOpen={choose}
           toggle={toggle}
           cloudManage={mode === "cloud"}
@@ -365,6 +388,7 @@ function FleetInspector({
   onBindLocal,
   onBindNode,
   onUnbind,
+  onRemove,
   onOpen,
   toggle,
   cloudManage,
@@ -385,6 +409,7 @@ function FleetInspector({
   onBindLocal: () => void;
   onBindNode: (node: FleetNode) => void;
   onUnbind: (node: FleetNode) => void;
+  onRemove: (id: string, name: string) => void;
   onOpen: (item: FleetGraphItem) => void;
   toggle: (list: string[], key: string, on: boolean) => string[];
   cloudManage: boolean;
@@ -410,14 +435,14 @@ function FleetInspector({
         <ul className="mt-3 space-y-2">
           {devices.length === 0 && <li className="text-sm text-slate-500">还没有设备。</li>}
           {devices.map((device) => (
-            <li key={device.id}>
+            <li key={device.id} className="flex items-stretch gap-2">
               <button
                 type="button"
                 onClick={() => onOpen(device)}
-                className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left hover:border-slate-600"
+                className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left hover:border-slate-600"
               >
-                <span>
-                  <span className="block text-sm text-slate-100">{device.label}</span>
+                <span className="min-w-0">
+                  <span className="block truncate text-sm text-slate-100">{device.label}</span>
                   <span className="text-[11px] text-slate-500">
                     {device.local ? "本机" : "其他端"} · {device.agentCount} 个智能体
                   </span>
@@ -426,6 +451,15 @@ function FleetInspector({
                   {device.online ? "在线" : "离线"}
                 </span>
               </button>
+              {cloudManage && !device.local && (
+                <button
+                  type="button"
+                  onClick={() => onRemove(device.id, device.label)}
+                  className="shrink-0 rounded-xl border border-slate-700 px-2.5 text-xs text-slate-300 hover:border-slate-500"
+                >
+                  删除
+                </button>
+              )}
             </li>
           ))}
         </ul>
@@ -603,6 +637,15 @@ function FleetInspector({
                 className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300"
               >
                 解除绑定
+              </button>
+            )}
+            {!item.local && (
+              <button
+                type="button"
+                onClick={() => onRemove(node.id, node.name || item.label)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300"
+              >
+                删除
               </button>
             )}
           </div>

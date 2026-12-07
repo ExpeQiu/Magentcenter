@@ -383,6 +383,17 @@ class OutboxRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class SuperAiFollowupRecord(Base):
+    """Durable subscription from a SuperAI turn to its task outcome."""
+
+    __tablename__ = "super_ai_followups"
+
+    run_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(36), index=True)
+    payload_json: Mapped[str] = mapped_column(Text)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+
+
 class CommandAckRecord(Base):
     """节点对一条命令的持久化确认。重放同一键返回同一结果。"""
 

@@ -170,6 +170,14 @@ export interface AntCatalog {
   agent_count: number;
 }
 
+export interface AntCharter {
+  runtime: string;
+  agent_id: string;
+  filename: string;
+  content: string;
+  found: boolean;
+}
+
 export interface FleetPeer {
   id: string;
   name: string;

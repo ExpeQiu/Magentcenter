@@ -72,6 +72,7 @@ async def append_chain(
     status: str = "",
     summary: str = "",
     detail: dict[str, Any] | None = None,
+    follow_task: bool = False,
 ) -> None:
     """写入一条信息链。失败只记日志，不打断原来的请求。"""
     try:
@@ -90,6 +91,10 @@ async def append_chain(
                 detail_json=_detail(detail),
             )
             session.add(row)
+            if follow_task and run_id and task_id:
+                from app.core.super_ai_delivery import register
+
+                await register(session, row)
             if kind == "turn" and intent == "confirm_create" and task_id and actor_id:
                 prior = (
                     await session.execute(

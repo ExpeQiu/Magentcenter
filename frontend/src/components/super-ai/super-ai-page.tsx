@@ -255,7 +255,12 @@ export function SuperAiPage() {
     }
   }, [inputMode]);
 
+  const eventsHydrated = useRef(false);
   useEffect(() => {
+    if (!eventsHydrated.current) {
+      eventsHydrated.current = true;
+      if (events.length === 0) return;
+    }
     sessionStorage.setItem(EVENTS_KEY, JSON.stringify(events.slice(-40)));
   }, [events]);
 

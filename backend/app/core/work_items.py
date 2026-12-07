@@ -87,6 +87,7 @@ async def append_message(
                 work_item_id=work_item_id,
                 task_id=task_id,
                 idempotency_key=key,
+                created_at=_now(),
             )
         )
         conv = await session.get(ConversationRecord, conversation_id)
@@ -112,7 +113,9 @@ async def append_message(
     return mid
 
 
-async def list_conversation_messages(conversation_id: str, limit: int = 40) -> list[dict]:
+async def list_conversation_messages(
+    conversation_id: str, limit: int = 40, *, latest: bool = False,
+) -> list[dict]:
     cid = (conversation_id or "").strip()
     if not cid:
         return []
@@ -122,10 +125,15 @@ async def list_conversation_messages(conversation_id: str, limit: int = 40) -> l
             await session.execute(
                 select(ConversationMessageRecord)
                 .where(ConversationMessageRecord.conversation_id == cid)
-                .order_by(ConversationMessageRecord.created_at.asc())
+                .order_by(
+                    ConversationMessageRecord.created_at.desc() if latest
+                    else ConversationMessageRecord.created_at.asc()
+                )
                 .limit(max(1, min(limit, 200)))
             )
         ).scalars().all()
+        if latest:
+            rows = list(reversed(rows))
         return [
             {
                 "id": r.id,
