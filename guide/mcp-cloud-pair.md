@@ -1,6 +1,7 @@
 # 云端远程 MCP 配对
 
 日期：2026-12-07  
+2026-12-08 起，子智能体登记见 [mcp-pc-agents.md](./mcp-pc-agents.md)。派发仍不走 MCP。  
 选定做法：云端提供远程 MCP 地址。客户端只填 URL，用配对码换成设备身份。不安装 AgentCenter。
 
 ## 目标

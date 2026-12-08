@@ -855,3 +855,50 @@ def test_removed_peer_is_not_restored(db, monkeypatch):
         assert fleet._read_link_file()["removed_ids"] == ["verify-cloud-smoke"]
 
     asyncio.run(scenario())
+
+
+def test_cloud_dispatches_to_plugin_without_local_node(db, monkeypatch):
+    """云端没有本机执行节点时，仍能把任务派给已绑定的边缘 OpenClaw。"""
+
+    async def scenario():
+        await create_tables()
+        monkeypatch.setattr(fleet.socket, "gethostname", lambda: "Cloud.local")
+        registry = _Registry([])
+        pi = await fleet.enroll(
+            enroll_token="secret",
+            expected_token="secret",
+            node_id="pi",
+            name="树莓派",
+            agents=[{"id": "main", "name": "main", "runtime": "openclaw"}],
+        )
+        await fleet.bind_selection(
+            node_id="pi",
+            name="树莓派",
+            picks=[{"id": "main", "runtime": "openclaw"}],
+            registry=registry,
+        )
+        manager = TaskManager(
+            Settings(knowledge_inject_enabled=False, skill_mine_enabled=False),
+            registry,
+        )
+        result = await fleet.call_peer_as_cloud(
+            target="pi",
+            runtime="openclaw",
+            agent_id="main",
+            prompt="只回复 pong",
+            task_manager=manager,
+        )
+        assert result["node_id"] == "pi"
+        assert result["agent_id"] == "main"
+        assert result["runtime"] == "openclaw"
+        assert result["local"] is False
+        assert result["status"] == "queued"
+        assert result["caller"] != "pi"
+        claimed = await fleet.claim(pi["node_token"])
+        assert claimed is not None
+        assert claimed["id"] == result["id"]
+        assert claimed["agent_id"] == "main"
+        assert claimed["runtime"] == "openclaw"
+        assert claimed["prompt"] == "只回复 pong"
+
+    asyncio.run(scenario())

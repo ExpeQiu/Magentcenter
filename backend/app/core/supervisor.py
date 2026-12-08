@@ -9,12 +9,13 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.models.db import AttentionRecord, ExecutionRecord, OutboxRecord, get_session_factory
+from app.models.db import AttentionRecord, ExecutionRecord, OutboxRecord, TaskRecord, get_session_factory
 
 logger = logging.getLogger(__name__)
 
 _OUTBOX_AGE = timedelta(minutes=10)
 _LEASE_GRACE = timedelta(minutes=1)
+_TERMINAL_TASK = {"completed", "failed", "cancelled", "timeout"}
 
 
 def _now() -> datetime:
@@ -106,6 +107,18 @@ async def run_once() -> dict:
                 )
                 opened += 1
             elif row.lease_expires_at and row.lease_expires_at < _now() - _LEASE_GRACE:
+                task = await session.get(TaskRecord, row.task_id) if row.task_id else None
+                if task is not None and task.status in _TERMINAL_TASK:
+                    row.status = "stopped"
+                    row.updated_at = _now()
+                    await session.commit()
+                    logger.info(
+                        "supervisor closed finished execution_id=%s task_id=%s status=%s",
+                        row.id,
+                        row.task_id,
+                        task.status,
+                    )
+                    continue
                 if await reclaim_unstarted(row.id, _now() - _LEASE_GRACE):
                     reclaimed += 1
                     continue

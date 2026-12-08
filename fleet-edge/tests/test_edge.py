@@ -12,10 +12,18 @@ from agentcenter_fleet.edge import (
     excerpt_identity,
     gateway_blocks_local,
     handshake_proof,
+    resolved_node_token,
+    hardware_profile,
     hermes_command,
     openclaw_command,
+    signals_from_bluetooth,
     slug_node_id,
 )
+
+
+def test_repeat_handshake_keeps_saved_token():
+    assert resolved_node_token("saved-token", "") == "saved-token"
+    assert resolved_node_token("saved-token", "new-token") == "new-token"
 
 
 def test_handshake_proof_matches_cloud():
@@ -173,3 +181,27 @@ def test_openclaw_json_entries():
     assert found == [
         {"id": "main", "name": "指挥", "runtime": "openclaw", "model": "gpt"},
     ]
+
+
+def test_connected_audio_sink_is_a_play_signal():
+    devices = "Device C4:D7:DC:0E:24:C9 IN糖6(57:09)\n"
+    info = "\n".join(
+        [
+            "Device C4:D7:DC:0E:24:C9 (public)",
+            "\tName: IN糖6(57:09)",
+            "\tConnected: yes",
+            "\tUUID: Audio Sink                (0000110b-0000-1000-8000-00805f9b34fb)",
+        ]
+    )
+    found = signals_from_bluetooth(devices, {"C4:D7:DC:0E:24:C9": info})
+    assert found == [
+        {
+            "id": "bt:C4:D7:DC:0E:24:C9",
+            "name": "IN糖6(57:09)",
+            "kind": "audio",
+            "direction": "control",
+            "state": "connected",
+        }
+    ]
+    assert hardware_profile("plugin", "linux") is True
+    assert hardware_profile("plugin", "darwin") is False

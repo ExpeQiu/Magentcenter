@@ -21,6 +21,14 @@ class AgentPick(BaseModel):
     duty: str = Field(default="", max_length=400)
 
 
+class SignalReport(BaseModel):
+    id: str
+    name: str = ""
+    kind: str = ""
+    direction: str = ""
+    state: str = ""
+
+
 class EnrollRequest(BaseModel):
     enroll_token: str
     node_id: str
@@ -31,6 +39,7 @@ class EnrollRequest(BaseModel):
     platform: str = ""
     mode: str = "plugin"
     webhook_url: str = ""
+    signals: list[SignalReport] = Field(default_factory=list)
 
 
 class HeartbeatRequest(BaseModel):
@@ -39,6 +48,7 @@ class HeartbeatRequest(BaseModel):
     hostname: str = ""
     platform: str = ""
     load: float | None = None
+    signals: list[SignalReport] | None = None
 
 
 class BindRequest(BaseModel):
@@ -59,6 +69,7 @@ class HandshakeRequest(BaseModel):
     platform: str = ""
     mode: str = "plugin"
     webhook_url: str = ""
+    signals: list[SignalReport] = Field(default_factory=list)
 
 
 class HandshakeAcceptRequest(BaseModel):
@@ -161,6 +172,7 @@ async def handshake(req: HandshakeRequest, request: Request):
             platform=req.platform,
             mode=req.mode,
             webhook_url=req.webhook_url,
+            signals=[item.model_dump() for item in req.signals],
         )
     except FleetAuthError as e:
         raise _auth_error(e)
@@ -236,6 +248,7 @@ async def enroll(req: EnrollRequest, request: Request):
             platform=req.platform,
             mode=req.mode,
             webhook_url=req.webhook_url,
+            signals=[item.model_dump() for item in req.signals],
         )
     except FleetAuthError as e:
         raise _auth_error(e)
@@ -256,6 +269,7 @@ async def heartbeat(
             hostname=req.hostname,
             platform=req.platform,
             load=req.load,
+            signals=None if req.signals is None else [item.model_dump() for item in req.signals],
         )
     except FleetAuthError as e:
         raise _auth_error(e)

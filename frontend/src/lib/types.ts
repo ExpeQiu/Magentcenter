@@ -115,6 +115,14 @@ export interface FleetScan {
   agents: FleetAgent[];
 }
 
+export interface HardwareSignal {
+  id: string;
+  name: string;
+  kind: string;
+  direction: "collect" | "control" | string;
+  state: string;
+}
+
 export interface FleetNode {
   id: string;
   name: string;
@@ -123,7 +131,7 @@ export interface FleetNode {
   seen: FleetAgent[];
   hostname: string;
   platform: string;
-  mode: "plugin" | "webhook" | "local" | "voice";
+  mode: "plugin" | "webhook" | "local" | "voice" | "mcp";
   webhook_url: string;
   online: boolean;
   enrolled: boolean;
@@ -134,6 +142,7 @@ export interface FleetNode {
   running_count: number;
   queued_count: number;
   capabilities?: string[];
+  signals?: HardwareSignal[];
   handshake?: "" | "pending" | "ok" | "failed" | string;
   handshake_at?: string | null;
   self?: boolean;

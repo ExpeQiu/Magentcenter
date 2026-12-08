@@ -51,6 +51,11 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def resolved_node_token(saved: str, returned: str) -> str:
+    """已绑定的节点再握手时，云端不换发令牌，要留着原来的。"""
+    return (returned or "").strip() or (saved or "").strip()
+
+
 def handshake_proof(secret: str, role: str, material: str) -> str:
     msg = f"fleet.handshake.v1.{role}.{material}".encode()
     mac = hmac.new(secret.encode(), msg, hashlib.sha256)
@@ -113,7 +118,7 @@ class Cloud:
                 "proof": handshake_proof(self.enroll_token, "client", challenge),
             },
         )
-        self.node_token = accepted.get("node_token") or ""
+        self.node_token = resolved_node_token(self.node_token, str(accepted.get("node_token") or ""))
         peers = accepted.get("peers") or []
         logger.info(
             "handshake bound node=%s agents=%d peers=%d",
@@ -187,6 +192,65 @@ def resolve_node_id(explicit: str = "", hostname: str = "") -> str:
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("identity read failed path=%s err=%s", identity_path, exc)
     return slug_node_id(hostname or socket.gethostname())
+
+
+_COMPUTER_PLATFORMS = {"darwin", "win32", "windows"}
+_AUDIO_SINK = "0000110b-0000-1000-8000-00805f9b34fb"
+_BT_DEVICE = re.compile(r"^Device\s+([0-9A-Fa-f:]{17})\s+(.+)$")
+
+
+def hardware_profile(mode: str, platform_name: str) -> bool:
+    """与云端 hardware_link 同一条规则：非电脑平台的 plugin / webhook。"""
+    kind = (mode or "").strip().lower()
+    host = (platform_name or "").strip().lower()
+    return kind in {"plugin", "webhook"} and bool(host) and host not in _COMPUTER_PLATFORMS
+
+
+def signals_from_bluetooth(devices_text: str, infos: dict[str, str]) -> list[dict]:
+    """只保留已经连上的蓝牙音频输出口。"""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for line in devices_text.splitlines():
+        match = _BT_DEVICE.match(line.strip())
+        if not match:
+            continue
+        mac = match.group(1).upper()
+        name = match.group(2).strip() or mac
+        info = infos.get(mac, "")
+        lowered = info.lower()
+        if _AUDIO_SINK not in lowered and "audio sink" not in lowered:
+            continue
+        connected = any(part.strip().lower() == "connected: yes" for part in info.splitlines())
+        if not connected or mac in seen:
+            continue
+        seen.add(mac)
+        found.append(
+            {
+                "id": f"bt:{mac}",
+                "name": name[:128],
+                "kind": "audio",
+                "direction": "control",
+                "state": "connected",
+            }
+        )
+    return found
+
+
+def scan_bluetooth_signals() -> list[dict]:
+    if not shutil.which("bluetoothctl"):
+        logger.info("bluetoothctl missing")
+        return []
+    devices = _run_scan(["bluetoothctl", "devices"])
+    infos: dict[str, str] = {}
+    for line in devices.splitlines():
+        match = _BT_DEVICE.match(line.strip())
+        if not match:
+            continue
+        mac = match.group(1)
+        infos[mac.upper()] = _run_scan(["bluetoothctl", "info", mac])
+    found = signals_from_bluetooth(devices, infos)
+    logger.info("local scan signals=%d", len(found))
+    return found
 
 
 def _run_scan(cmd: list[str]) -> str:
@@ -700,16 +764,25 @@ def main() -> int:
 
     hostname = socket.gethostname()
     node_id = resolve_node_id(args.node_id, hostname)
-    agents = scan_agents()
-    if not agents:
-        logger.error("本机没有扫到 OpenClaw 或 Hermes 智能体，无法上报")
-        return 2
+    platform_name = platform.system().lower()
+    hardware = hardware_profile(args.mode, platform_name)
+    if hardware:
+        agents = []
+        signals = scan_bluetooth_signals()
+        logger.info("hardware link signals=%d platform=%s", len(signals), platform_name)
+    else:
+        signals = []
+        agents = scan_agents()
+        if not agents:
+            logger.error("本机没有扫到 OpenClaw 或 Hermes 智能体，无法上报")
+            return 2
     token_path = Path(args.token_file or str(Path.home() / ".agentcenter" / f"{node_id}.token"))
     cloud = Cloud(args.base_url, args.enroll_token)
     identity = {
         "hostname": hostname,
-        "platform": platform.system().lower(),
+        "platform": platform_name,
         "agents": agents,
+        "signals": signals,
     }
     if token_path.is_file():
         cloud.node_token = token_path.read_text(encoding="utf-8").strip()
@@ -720,6 +793,7 @@ def main() -> int:
         "hostname": hostname,
         "platform": identity["platform"],
         "agents": agents,
+        "signals": signals,
         "mode": args.mode,
         "webhook_url": args.webhook_url if args.mode == "webhook" else "",
     }
@@ -731,11 +805,11 @@ def main() -> int:
             return 2
         logger.exception("handshake failed, keep saved token node=%s", node_id)
     else:
-        token = accepted.get("node_token") or ""
-        if not token and not cloud.node_token:
+        token = resolved_node_token(cloud.node_token, str(accepted.get("node_token") or ""))
+        if not token:
             logger.error("handshake missing node token node=%s", node_id)
             return 2
-        if token:
+        if accepted.get("node_token"):
             token_path.parent.mkdir(parents=True, exist_ok=True)
             token_path.write_text(token, encoding="utf-8")
             try:
@@ -766,13 +840,23 @@ def main() -> int:
         daemon=True,
     ).start()
 
-    scan_box = {"at": time.time(), "agents": agents}
+    scan_box = {"at": time.time(), "agents": agents, "signals": signals}
 
     def current_agents() -> list[dict]:
+        if hardware:
+            return []
         if time.time() - scan_box["at"] >= 60:
             scan_box["agents"] = scan_agents()
             scan_box["at"] = time.time()
         return scan_box["agents"]
+
+    def current_signals() -> list[dict]:
+        if not hardware:
+            return []
+        if time.time() - scan_box["at"] >= 60:
+            scan_box["signals"] = scan_bluetooth_signals()
+            scan_box["at"] = time.time()
+        return scan_box["signals"]
 
     def beat_loop() -> None:
         while True:
@@ -782,6 +866,7 @@ def main() -> int:
                         "hostname": hostname,
                         "platform": identity["platform"],
                         "agents": current_agents(),
+                        "signals": current_signals(),
                     }
                 )
             except Exception:

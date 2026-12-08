@@ -213,6 +213,7 @@ class FleetNodeRecord(Base):
     bound: Mapped[int] = mapped_column(Integer, default=0)
     agents_json: Mapped[str] = mapped_column(Text, default="[]")
     seen_json: Mapped[str] = mapped_column(Text, default="[]")
+    signals_json: Mapped[str] = mapped_column(Text, default="[]")
     last_seen: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     load: Mapped[float | None] = mapped_column(Float, nullable=True)
     handshake_state: Mapped[str] = mapped_column(String(16), default="")

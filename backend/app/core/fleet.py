@@ -242,6 +242,61 @@ def _dump_agents(agents: list[dict[str, str]]) -> str:
     return json.dumps(_clean_agents(agents), ensure_ascii=False)
 
 
+_COMPUTER_PLATFORMS = {"darwin", "win32", "windows"}
+
+
+def hardware_link(mode: str, platform: str) -> bool:
+    """plugin / webhook 且不是电脑平台时，这条连接是智能硬件。"""
+    kind = (mode or "").strip().lower()
+    host = (platform or "").strip().lower()
+    return kind in ("plugin", "webhook") and bool(host) and host not in _COMPUTER_PLATFORMS
+
+
+def _clean_signals(raw: Any) -> list[dict[str, str]]:
+    """只保留音频信号。方向收成采集或控制，旧的 play 记为控制。"""
+    if not isinstance(raw, list):
+        return []
+    found: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw[:32]:
+        if not isinstance(item, dict):
+            continue
+        signal_id = str(item.get("id") or "").strip()[:64]
+        name = str(item.get("name") or "").strip()[:128]
+        kind = str(item.get("kind") or "").strip().lower()
+        direction = str(item.get("direction") or "").strip().lower()
+        state = str(item.get("state") or "").strip().lower()
+        if direction == "play":
+            direction = "control"
+        if not signal_id or not name or signal_id in seen:
+            continue
+        if kind != "audio" or direction not in ("collect", "control") or state != "connected":
+            continue
+        seen.add(signal_id)
+        found.append(
+            {
+                "id": signal_id,
+                "name": name,
+                "kind": kind,
+                "direction": direction,
+                "state": state,
+            }
+        )
+    return found
+
+
+def _load_signals(raw: str) -> list[dict[str, str]]:
+    try:
+        data = json.loads(raw or "[]")
+    except json.JSONDecodeError:
+        return []
+    return _clean_signals(data)
+
+
+def _dump_signals(signals: list[dict[str, str]]) -> str:
+    return json.dumps(_clean_signals(signals), ensure_ascii=False)
+
+
 def _has_agent(agents: list[dict[str, str]], runtime: str, agent_id: str) -> bool:
     return any(a["runtime"] == runtime and a["id"] == agent_id for a in agents)
 
@@ -315,6 +370,7 @@ def to_info(rec: FleetNodeRecord, counts: dict[str, dict[str, int]] | None = Non
             else 1
         ),
         "capabilities": capabilities_of(shown),
+        "signals": _load_signals(getattr(rec, "signals_json", "") or "[]"),
         "handshake": getattr(rec, "handshake_state", "") or "",
         "handshake_at": getattr(rec, "handshake_at", None),
     }
@@ -478,6 +534,7 @@ async def enroll(
     platform: str = "",
     mode: str = "plugin",
     webhook_url: str = "",
+    signals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """设备上报扫描结果并领取令牌。绑定要在控制台确认，这里不会直接接单。"""
     if not expected_token:
@@ -489,9 +546,11 @@ async def enroll(
     if not NODE_ID_RE.match(node_id):
         raise FleetError("invalid node id")
     mode = mode if mode in ("plugin", "webhook") else "plugin"
-    seen = _clean_agents(agents)
-    rts = _runtimes([a["runtime"] for a in seen] or (runtimes or []))
-    if not rts and not seen:
+    hardware = hardware_link(mode, platform)
+    seen = [] if hardware else _clean_agents(agents)
+    playable = _clean_signals(signals)
+    rts = [] if hardware else _runtimes([a["runtime"] for a in seen] or (runtimes or []))
+    if not hardware and not rts and not seen:
         raise FleetError("没有扫到 openclaw 或 hermes 智能体")
     if mode == "webhook" and not (webhook_url or "").strip():
         raise FleetError("webhook mode requires webhook_url")
@@ -514,6 +573,11 @@ async def enroll(
             rec.runtimes_json = _dump_runtimes([a["runtime"] for a in _load_agents(rec.agents_json)])
         rec.hostname = hostname or rec.hostname or ""
         rec.platform = platform or rec.platform or ""
+        if hardware:
+            rec.agents_json = "[]"
+            rec.seen_json = "[]"
+            rec.runtimes_json = "[]"
+            rec.signals_json = _dump_signals(playable)
         if rec.mode != "local":
             rec.mode = mode
             rec.webhook_url = webhook_url.strip() if mode == "webhook" else ""
@@ -646,6 +710,7 @@ async def begin_handshake(
     mode: str = "plugin",
     webhook_url: str = "",
     local_self: bool = False,
+    signals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """云端核对注册令牌，记下本机资源，并回一段只有持有同一令牌的云端才能给出的证明。"""
     if not expected_token:
@@ -659,13 +724,15 @@ async def begin_handshake(
     client_nonce = (nonce or "").strip()
     if len(client_nonce) < 8 or len(client_nonce) > 128:
         raise FleetError("invalid handshake nonce")
-    seen = _clean_agents(agents)
-    if not seen:
-        raise FleetError("没有可绑定的智能体")
     if local_self:
         mode = "local"
     else:
         mode = mode if mode in ("plugin", "webhook") else "plugin"
+    hardware = hardware_link(mode, platform)
+    seen = [] if hardware else _clean_agents(agents)
+    playable = _clean_signals(signals)
+    if not hardware and not seen:
+        raise FleetError("没有可绑定的智能体")
     if mode == "webhook" and not (webhook_url or "").strip():
         raise FleetError("webhook mode requires webhook_url")
 
@@ -684,6 +751,9 @@ async def begin_handshake(
             rec.agents_json = "[]"
         rec.hostname = hostname or rec.hostname or ""
         rec.platform = platform or rec.platform or ""
+        if hardware:
+            rec.seen_json = "[]"
+            rec.signals_json = _dump_signals(playable)
         if local_self or rec.mode != "local":
             rec.mode = mode
             rec.webhook_url = webhook_url.strip() if mode == "webhook" else ""
@@ -743,7 +813,8 @@ async def complete_handshake(
             logger.warning("fleet handshake rejected node=%s reason=bad-proof", node_id)
             raise FleetAuthError("invalid handshake proof")
         seen = _load_agents(rec.seen_json)
-        if not seen:
+        hardware = hardware_link(rec.mode or "", rec.platform or "")
+        if not seen and not hardware:
             raise FleetError("没有可绑定的智能体")
         # 已绑定的节点再握手只更新名册。换发凭证会让仍在跑的 fleet-edge 立刻 401，页面就显示离线。
         if rec.bound and rec.token_hash:
@@ -753,8 +824,13 @@ async def complete_handshake(
             token = secrets.token_urlsafe(32)
             rec.token_hash = hash_token(token)
         rec.bound = 1
-        rec.agents_json = _dump_agents(seen)
-        rec.runtimes_json = _dump_runtimes([a["runtime"] for a in seen])
+        if hardware:
+            rec.agents_json = "[]"
+            rec.seen_json = "[]"
+            rec.runtimes_json = "[]"
+        else:
+            rec.agents_json = _dump_agents(seen)
+            rec.runtimes_json = _dump_runtimes([a["runtime"] for a in seen])
         if workspace_id:
             rec.workspace_id = workspace_id
         rec.handshake_state = "ok"
@@ -797,18 +873,28 @@ async def heartbeat(
     hostname: str = "",
     platform: str = "",
     load: float | None = None,
+    signals: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     rec = await authenticate(token)
     if rec is None:
         raise FleetAuthError("invalid node token")
     was_online = _online(rec)
     seen = _clean_agents(agents) if agents is not None else None
+    playable = _clean_signals(signals) if signals is not None else None
     factory = get_session_factory()
     async with factory() as session:
         row = await session.get(FleetNodeRecord, rec.id)
         if row is None:
             raise FleetAuthError("invalid node token")
         row.last_seen = _now()
+        hardware = hardware_link(row.mode or "", platform or row.platform or "")
+        if hardware:
+            row.seen_json = "[]"
+            row.agents_json = "[]"
+            row.runtimes_json = "[]"
+            if playable is not None:
+                row.signals_json = _dump_signals(playable)
+            seen = None
         if seen is not None:
             row.seen_json = _dump_agents(seen)
             logger.debug("fleet heartbeat scan node=%s seen=%d", row.id, len(seen))
@@ -1463,6 +1549,9 @@ async def notify_connector(node_id: str, task: dict[str, Any]) -> bool:
     task_id = str(task.get("id") or "")
     summary = str(task.get("prompt") or "")
     rec = await get_node(node_id)
+    if rec is not None and (rec.mode or "") == "mcp":
+        logger.info("mcp task queued node=%s task=%s", node_id, task_id or "-")
+        return False
     if rec is None or rec.mode != "webhook" or not (rec.webhook_url or "").strip():
         logger.info("fleet plugin queued node=%s task=%s", node_id, task_id or "-")
         await append_chain(

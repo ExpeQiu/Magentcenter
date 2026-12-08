@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { DEVICE_BADGE_CLASS, DEVICE_BADGE_LABEL } from "@/components/fleet/device-badge";
+import { DeviceBadgeIcon } from "@/components/fleet/device-badge-icon";
 import { FleetGraph, buildFleetGraph, type FleetGraphItem } from "@/components/fleet/fleet-graph";
 import { PageHeader } from "@/components/layout/page-header";
 import { api } from "@/lib/api";
@@ -25,6 +27,7 @@ function agentKey(agent: { runtime: string; id: string }) {
 function modeLabel(mode: FleetNode["mode"]) {
   if (mode === "local") return "本机";
   if (mode === "webhook") return "webhook";
+  if (mode === "mcp") return "智能体平台";
   return "连接器";
 }
 
@@ -454,13 +457,16 @@ function FleetInspector({
                   onClick={() => onOpen(device)}
                   className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-xl border border-slate-800 px-3 py-2 text-left hover:border-slate-600"
                 >
+                  <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950 ${DEVICE_BADGE_CLASS[device.badge]}`}>
+                    <DeviceBadgeIcon badge={device.badge} />
+                  </span>
                   <span className="min-w-0">
                     <span className="block truncate text-sm text-slate-100">{device.label}</span>
-                    <span className="text-[11px] text-slate-500">
-                      {device.local ? "本机" : "其他端"} · {device.agentCount} 个智能体
+                    <span className="block truncate text-[11px] text-slate-500">
+                      {DEVICE_BADGE_LABEL[device.badge]} · {device.agentCount} 个智能体
                     </span>
                   </span>
-                  <span className={device.online ? "text-xs text-emerald-300" : "text-xs text-slate-500"}>
+                  <span className={`shrink-0 ${device.online ? "text-xs text-emerald-300" : "text-xs text-slate-500"}`}>
                     {device.online ? "在线" : "离线"}
                   </span>
                 </button>
@@ -524,7 +530,7 @@ function FleetInspector({
       : (picked[item.parentId] || []).includes(item.agentKey);
     return (
       <aside className={shell}>
-        <p className="text-[11px] text-slate-500">{item.local ? "本机智能体" : "其他端智能体"}</p>
+        <p className="text-[11px] text-slate-500">{DEVICE_BADGE_LABEL[item.badge]} · 智能体</p>
         <p className="mt-1 text-base font-semibold text-slate-100">{item.label}</p>
         <p className="mt-1 text-xs text-slate-500">{item.detail}</p>
         <p className="mt-3 text-sm text-slate-300">{item.bound ? "已绑定" : "未绑定"}</p>
@@ -574,7 +580,7 @@ function FleetInspector({
           <div>
             <p className="text-base font-semibold text-slate-100">{item.label}</p>
             <p className="mt-1 text-xs text-slate-500">
-              {item.hostname || item.detail} · {item.local ? "本机" : "其他端"}
+              {item.hostname || item.detail} · {DEVICE_BADGE_LABEL[item.badge]}
               {node ? ` · ${modeLabel(node.mode)}` : ""}
               {node?.platform ? ` · ${node.platform}` : ""}
             </p>

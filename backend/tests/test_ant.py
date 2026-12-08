@@ -47,6 +47,7 @@ def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
                     name="Mac",
                     bound=1,
                     mode="plugin",
+                    platform="darwin",
                     agents_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"}]',
                     seen_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"},{"id":"qa","name":"测试","runtime":"openclaw"}]',
                 )
@@ -74,6 +75,65 @@ def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
         assert agents["writer"]["callable"] is False
         assert agents["main"]["kind"] == "main"
         assert agents["main"]["callable"] is False
+
+    asyncio.run(scenario())
+
+
+def test_catalog_leaves_hardware_and_voice_out(tmp_path, monkeypatch):
+    init_db(f"sqlite+aiosqlite:///{tmp_path}/ant-iot.db")
+
+    async def scenario():
+        await create_tables()
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(
+                FleetNodeRecord(
+                    id="pi",
+                    name="pi",
+                    bound=1,
+                    mode="plugin",
+                    platform="linux",
+                    agents_json='[{"id":"main","name":"main","runtime":"openclaw"}]',
+                    seen_json="[]",
+                )
+            )
+            session.add(
+                FleetNodeRecord(
+                    id="speaker",
+                    name="语音",
+                    bound=1,
+                    mode="voice",
+                    platform="esp32",
+                    agents_json="[]",
+                    seen_json="[]",
+                )
+            )
+            session.add(
+                FleetNodeRecord(
+                    id="desk",
+                    name="平台",
+                    bound=1,
+                    mode="mcp",
+                    platform="mcp",
+                    agents_json='[{"id":"main","name":"嘉宝","runtime":"openclaw"}]',
+                    seen_json="[]",
+                )
+            )
+            await session.commit()
+        data = await ant.catalog("")
+        names = [item["name"] for item in data["devices"]]
+        assert names == ["平台"]
+        kept = await ant.filter_roster(
+            [
+                {"node_id": "pi", "runtime": "openclaw", "agent_id": "main", "name": "main"},
+                {"node_id": "desk", "runtime": "openclaw", "agent_id": "main", "name": "嘉宝"},
+            ],
+            [
+                {"id": "pi", "mode": "plugin", "platform": "linux", "bound": True, "agents": []},
+                {"id": "desk", "mode": "mcp", "platform": "mcp", "bound": True, "agents": [{"id": "main", "runtime": "openclaw"}]},
+            ],
+        )
+        assert [item["node_id"] for item in kept] == ["desk"]
 
     asyncio.run(scenario())
 

@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
 
 from app.config import Settings
 from app.core import projects as project_service
@@ -720,6 +720,25 @@ class TaskManager:
                     }
             return list(stats_map.values())
 
+    async def _release_unstarted(self, task_id: str) -> None:
+        """取消尚未开工的领取，避免租约过期后再被当成失联。"""
+        from app.models.db import ExecutionRecord
+
+        factory = get_session_factory()
+        async with factory() as session:
+            released = await session.execute(
+                update(ExecutionRecord)
+                .where(
+                    ExecutionRecord.task_id == task_id,
+                    ExecutionRecord.status == "accepted",
+                    ExecutionRecord.delivery_ack.in_(("", "received")),
+                )
+                .values(status="stopped", updated_at=datetime.utcnow())
+            )
+            await session.commit()
+        if released.rowcount:
+            logger.info("cancel released unstarted task_id=%s count=%s", task_id, released.rowcount)
+
     async def _cancel_requested(self, task_id: str) -> bool:
         if self._cancel_flags.get(task_id):
             return True
@@ -785,7 +804,13 @@ class TaskManager:
         if task.status == "cancelled":
             return task
         if task.status == "queued":
-            await self._update_task(task_id, status="cancelled", error="cancelled before start")
+            await self._release_unstarted(task_id)
+            await self._update_task(
+                task_id,
+                status="cancelled",
+                error="cancelled before start",
+                cancel_requested_at=datetime.utcnow(),
+            )
             await self._emit(
                 task_id,
                 TaskEvent(type="status", status="cancelled", content="cancelled"),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canAdoptMode, canAdoptNode, guardedRedirect, navKeysForMode, restoreEndpoint, storedEndpointMode } from "./endpoint-mode.ts";
+import { MODE_LABEL, canAdoptMode, canAdoptNode, guardedRedirect, modeOfNode, navKeysForMode, nodesForMode, restoreEndpoint, storedEndpointMode } from "./endpoint-mode.ts";
 import { paths } from "./paths.ts";
 
 function hrefs(mode: "cloud" | "pc" | "hardware" | "voice", slug = "cyber"): string[] {
@@ -14,6 +14,7 @@ function hrefs(mode: "cloud" | "pc" | "hardware" | "voice", slug = "cyber"): str
     workflow: wp.projects(),
     agents: wp.agents(),
     ant: wp.ant(),
+    iot: wp.iot(),
     squads: wp.squads(),
     autopilot: wp.autopilots(),
     skills: wp.skills(),
@@ -38,6 +39,11 @@ test("cloud console includes the shared knowledge base", () => {
   assert.ok(hrefs("cloud").includes("/cyber/knowledge"));
   assert.ok(hrefs("hardware").includes("/cyber/knowledge"));
   assert.ok(hrefs("voice").includes("/cyber/knowledge"));
+  for (const mode of ["cloud", "pc", "hardware", "voice"] as const) {
+    const links = hrefs(mode);
+    const knowledge = links.indexOf("/cyber/knowledge");
+    assert.equal(links[knowledge - 1], "/cyber/iot");
+  }
 });
 
 test("cloud and hardware can open tasks", () => {
@@ -72,6 +78,15 @@ test("console entry follows the stored server mode", () => {
   store.set("agentcenter.endpointPicked.ws-1", "1");
   assert.equal(storedEndpointMode(), "voice");
   assert.equal(paths.console("cyber", storedEndpointMode() || undefined), "/cyber/sessions");
+});
+
+test("mcp platform sits with the local pc agent platforms", () => {
+  assert.equal(MODE_LABEL.pc, "本地PC-智能体平台");
+  const mcp = { id: "mcp-1", name: "jiabao", mode: "mcp", platform: "mcp", bound: true, self: false, online: true };
+  const plugin = { id: "pi", name: "pi", mode: "plugin", platform: "linux", bound: true, self: false, online: true };
+  assert.equal(modeOfNode(mcp), "pc");
+  assert.equal(modeOfNode(plugin), "hardware");
+  assert.deepEqual(nodesForMode([mcp, plugin], "pc").map((node) => node.id), ["mcp-1"]);
 });
 
 test("cloud console stays on cloud and does not enter another endpoint", () => {

@@ -695,6 +695,23 @@ def needs_agent(text: str, roster: list[dict]) -> bool:
     return any(word in raw for word in _PROFESSIONAL)
 
 
+def _claims_handoff(text: str) -> bool:
+    raw = text or ""
+    return any(mark in raw for mark in ("已交给", "已经交给", "交给了"))
+
+
+def _named_agent(text: str, shortlist: list[dict]) -> dict | None:
+    from app.core.dispatch_rank import _named
+
+    hits = [item for item in shortlist if _named(text, item)]
+    agents = {str(item.get("agent_id") or "") for item in hits}
+    agents.discard("")
+    if len(agents) != 1:
+        return None
+    agent = next(iter(agents))
+    return next(item for item in hits if str(item.get("agent_id") or "") == agent)
+
+
 def promises_followup(text: str) -> bool:
     """回复答应过一会儿再给结果。这种话不能停在口头上。"""
     raw = text or ""
@@ -871,6 +888,35 @@ async def _ask_model(
         else:
             reply = decision.text or "我在。"
             intent = "chat"
+            target = (
+                _named_agent(raw, shortlist)
+                if _claims_handoff(reply) and needs_agent(raw, roster)
+                else None
+            )
+            if target is not None:
+                hit = select_equivalent_node(raw, target, shortlist)
+                logger.info(
+                    "super_ai dispatch from claimed handoff run_id=%s agent=%s",
+                    run_id,
+                    hit.get("agent_id") or "-",
+                )
+                record_outcome(
+                    text=raw,
+                    agent_id=str(hit.get("agent_id") or ""),
+                    squad_id=str(hit.get("squad_id") or ""),
+                )
+                return await _dispatch_hit(
+                    run_id,
+                    hit,
+                    raw,
+                    task_manager,
+                    started=started,
+                    workspace=workspace,
+                    origin="super_ai",
+                    session_id=session_id,
+                )
+            if _claims_handoff(reply):
+                reply = "我还没有把它派出去。"
         return _finish(run_id, intent, "", reply, started=started, workspace=workspace)
     if not decision.prompt or decision.runtime not in ("openclaw", "hermes"):
         return _finish(
@@ -1033,6 +1079,59 @@ async def _commit_peer(
     origin: str = "super_ai",
 ):
     wid = await workspace_service.resolve_workspace_id(slug) or ""
+    target = await fleet_service.get_node(pending.node_id)
+    if target is not None and (target.mode or "") == "mcp":
+        try:
+            from app.models.schemas import CreateTaskRequest
+
+            task = await task_manager.create_task(
+                CreateTaskRequest(
+                    agent_id=pending.agent_id,
+                    prompt=pending.prompt,
+                    runtime=pending.runtime,
+                    workspace_id=wid,
+                    node_id=pending.node_id,
+                    origin="super_ai" if origin == "super_ai" else "local",
+                )
+            )
+        except (fleet_service.FleetError, ValueError):
+            logger.exception(
+                "super_ai mcp dispatch failed run_id=%s node=%s agent=%s",
+                run_id,
+                pending.node_id,
+                pending.agent_id,
+            )
+            return _finish(
+                run_id,
+                "confirm_create",
+                "mcp",
+                "暂时不能派到那台设备。",
+                dispatch=True,
+                started=started,
+                workspace=workspace,
+            )
+        status = str(getattr(task, "status", "") or "queued")
+        label = _STATUS.get(status, status)
+        name = pending.agent_name or pending.agent_id
+        logger.info(
+            "super_ai mcp queued run_id=%s node=%s agent=%s task_id=%s",
+            run_id,
+            pending.node_id,
+            pending.agent_id,
+            task.id,
+        )
+        return _finish(
+            run_id,
+            "confirm_create",
+            "mcp",
+            f"已交给「{name}」，当前{label}。做完后经 MCP 把结果收回。",
+            href=_href(slug, "tasks/detail", f"id={task.id}"),
+            task_id=str(task.id or ""),
+            task_status=status,
+            dispatch=True,
+            started=started,
+            workspace=workspace,
+        )
     try:
         info = await fleet_service.call_peer_as_cloud(
             target=pending.node_id,

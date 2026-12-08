@@ -11,6 +11,7 @@ export type NavKey =
   | "workflow"
   | "agents"
   | "ant"
+  | "iot"
   | "squads"
   | "autopilot"
   | "skills"
@@ -24,7 +25,7 @@ export const MODE_ORDER: EndpointMode[] = ["cloud", "pc", "hardware", "voice"];
 
 export const MODE_LABEL: Record<EndpointMode, string> = {
   cloud: "云服务器",
-  pc: "本地PC",
+  pc: "本地PC-智能体平台",
   hardware: "智能硬件",
   voice: "语音对话",
 };
@@ -32,7 +33,7 @@ export const MODE_LABEL: Record<EndpointMode, string> = {
 export const CLOUD_TERMINAL_LABEL = "云端";
 
 const NAV_BY_MODE: Record<EndpointMode, NavKey[]> = {
-  cloud: ["super", "tasks", "workItems", "attention", "ant", "knowledge", "fleet", "system"],
+  cloud: ["super", "tasks", "workItems", "attention", "ant", "iot", "knowledge", "fleet", "system"],
   pc: [
     "super",
     "kanban",
@@ -47,11 +48,12 @@ const NAV_BY_MODE: Record<EndpointMode, NavKey[]> = {
     "fleet",
     "system",
     "sessions",
+    "iot",
     "knowledge",
     "outputs",
   ],
-  hardware: ["super", "tasks", "workItems", "attention", "agents", "knowledge", "fleet", "system"],
-  voice: ["super", "sessions", "knowledge"],
+  hardware: ["super", "tasks", "workItems", "attention", "agents", "iot", "knowledge", "fleet", "system"],
+  voice: ["super", "sessions", "iot", "knowledge"],
 };
 
 export function isEndpointMode(value: string): value is EndpointMode {
@@ -80,6 +82,7 @@ function isComputerPlatform(platform: string): boolean {
 
 export function modeOfNode(node: Pick<FleetNode, "mode" | "self" | "platform" | "bound">): EndpointMode {
   if (node.mode === "voice") return "voice";
+  if (node.mode === "mcp") return "pc";
   if (node.self === true || node.mode === "local") return "pc";
   if (node.bound === true && isComputerPlatform(node.platform || "")) return "pc";
   return "hardware";

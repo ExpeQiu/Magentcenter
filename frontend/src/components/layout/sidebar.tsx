@@ -44,6 +44,7 @@ export function Sidebar({ healthLabel, onNavigate }: SidebarProps) {
       workflow: { href: wp.projects(), label: "workflow", icon: "🔁" },
       agents: { href: wp.agents(), label: "Agents", icon: "🤖" },
       ant: { href: wp.ant(), label: "Ant", icon: "🐜" },
+      iot: { href: wp.iot(), label: "IOT", icon: "🔌" },
       squads: { href: wp.squads(), label: "小队", icon: "👥" },
       autopilot: { href: wp.autopilots(), label: "Autopilot", icon: "⏱" },
       skills: { href: wp.skills(), label: "技能", icon: "🛠" },

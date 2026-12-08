@@ -7,7 +7,16 @@ import logging
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from app.core.mcp_pair import McpPairError, mint_pair, open_session, ping, require_session
+from app.core.mcp_pair import (
+    McpPairError,
+    claim_task,
+    finish_task,
+    mint_pair,
+    open_session,
+    ping,
+    register_agents,
+    require_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +121,51 @@ async def mcp_message(request: Request):
                             "name": "ping",
                             "description": "返回这台已配对端的 id 和名称",
                             "inputSchema": {"type": "object", "properties": {}},
-                        }
+                        },
+                        {
+                            "name": "claim_task",
+                            "description": "领取这条 MCP 端自己节点上的一条排队任务",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        },
+                        {
+                            "name": "finish_task",
+                            "description": "把这条 MCP 端领到的任务写成完成或失败",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "task_id": {"type": "string"},
+                                    "status": {"type": "string"},
+                                    "output": {"type": "string"},
+                                    "error": {"type": "string"},
+                                },
+                                "required": ["task_id", "status"],
+                            },
+                        },
+                        {
+                            "name": "register_agents",
+                            "description": "登记这台本地PC智能体平台上的全部子智能体",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "agents": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "name": {"type": "string"},
+                                                "runtime": {"type": "string"},
+                                                "model": {"type": "string"},
+                                                "duty": {"type": "string"},
+                                            },
+                                            "required": ["id", "runtime"],
+                                        },
+                                    },
+                                    "hostname": {"type": "string"},
+                                },
+                                "required": ["agents"],
+                            },
+                        },
                     ]
                 },
                 session_id,
@@ -126,9 +179,27 @@ async def mcp_message(request: Request):
             return _result(req_id, {"prompts": []}, session_id, version)
         if method == "tools/call":
             name = str(params.get("name") or "")
-            if name != "ping":
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            if name == "ping":
+                found = await ping(session_id)
+            elif name == "claim_task":
+                found = await claim_task(session_id)
+            elif name == "finish_task":
+                found = await finish_task(
+                    session_id,
+                    str(arguments.get("task_id") or ""),
+                    str(arguments.get("status") or ""),
+                    str(arguments.get("output") or ""),
+                    str(arguments.get("error") or ""),
+                )
+            elif name == "register_agents":
+                found = await register_agents(
+                    session_id,
+                    arguments.get("agents"),
+                    str(arguments.get("hostname") or ""),
+                )
+            else:
                 return _rpc_error(req_id, -32602, "未知工具", 200)
-            found = await ping(session_id)
             return _result(
                 req_id,
                 {"content": [{"type": "text", "text": json.dumps(found, ensure_ascii=False)}]},

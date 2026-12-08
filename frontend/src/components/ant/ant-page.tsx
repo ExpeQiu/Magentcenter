@@ -95,7 +95,7 @@ export function AntPage() {
     <>
       <PageHeader
         title="Ant"
-        description="云端登记的全部智能体。在线、已绑定、且规则允许的才会被超级 AI 派发。"
+        description="智能体平台上的智能体。在线、已绑定、且规则允许的才会被超级 AI 派发。智能硬件和语音设备在 IOT。"
       />
       {error && <p className="mb-3 text-sm text-rose-300">{error}</p>}
       {notice && <p className="mb-3 text-sm text-emerald-300">{notice}</p>}

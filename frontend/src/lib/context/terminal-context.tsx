@@ -30,7 +30,7 @@ function asAgents(value: FleetNode["agents"] | undefined | null) {
 }
 
 function asMode(mode: string | undefined): FleetNode["mode"] {
-  if (mode === "local" || mode === "webhook" || mode === "plugin" || mode === "voice") return mode;
+  if (mode === "local" || mode === "webhook" || mode === "plugin" || mode === "voice" || mode === "mcp") return mode;
   return "plugin";
 }
 
@@ -127,6 +127,7 @@ export function normalizeNode(node: FleetNode): FleetNode {
     queued_count: node.queued_count ?? 0,
     running_count: node.running_count ?? 0,
     capabilities: Array.isArray(node.capabilities) ? node.capabilities : [],
+    signals: Array.isArray(node.signals) ? node.signals : [],
     handshake: node.handshake || "",
   };
 }

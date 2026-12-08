@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { DEVICE_BADGE_LABEL, deviceBadge, type DeviceBadge } from "@/components/fleet/device-badge";
 import type { FleetAgent, FleetLink, FleetNode, FleetScan } from "@/lib/types";
 
 const VB_W = 1400;
@@ -25,6 +26,7 @@ export interface FleetGraphItem {
   agentKey: string;
   agentCount: number;
   capabilities: string[];
+  badge: DeviceBadge;
 }
 
 interface BuildInput {
@@ -85,6 +87,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
     agentKey: "",
     agentCount: 0,
     capabilities: link?.capabilities || [],
+    badge: "cloud",
   };
 
   type Seed = {
@@ -96,6 +99,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
     online: boolean;
     bound: boolean;
     capabilities: string[];
+    mode: string;
     agents: { agent: FleetAgent; bound: boolean }[];
   };
 
@@ -128,6 +132,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
       online: node.online,
       bound: node.bound,
       capabilities: node.capabilities?.length ? node.capabilities : node.runtimes,
+      mode: node.mode,
       agents: poolFor(node).map((agent) => ({ agent, bound: boundFor(node, agent) })),
     });
   }
@@ -143,6 +148,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
       online: true,
       bound: link.bound,
       capabilities: link.capabilities || [],
+      mode: "local",
       agents: link.agents.map((agent) => ({ agent, bound: true })),
     });
   }
@@ -158,6 +164,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
       online: true,
       bound: false,
       capabilities: [],
+      mode: "local",
       agents: scan.agents.map((agent) => ({
         agent,
         bound: localPicked.includes(agentKey(agent)),
@@ -178,6 +185,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
       online: peer.online,
       bound: true,
       capabilities: caps,
+      mode: peer.mode,
       agents: peer.agents.map((agent) => ({ agent, bound: true })),
     });
   }
@@ -193,6 +201,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
 
   const items: FleetGraphItem[] = [cloud];
   for (const seed of seeds) {
+    const badge = deviceBadge(seed.mode, seed.local, "device");
     items.push({
       id: seed.id,
       kind: "device",
@@ -210,6 +219,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
       agentKey: "",
       agentCount: seed.agents.length,
       capabilities: seed.capabilities,
+      badge,
     });
     for (const entry of seed.agents) {
       const key = agentKey(entry.agent);
@@ -232,6 +242,7 @@ export function buildFleetGraph(input: BuildInput): FleetGraphItem[] {
         agentKey: key,
         agentCount: 0,
         capabilities: [],
+        badge,
       });
     }
   }
@@ -680,7 +691,7 @@ export function FleetGraph({ items, selectedId, query, onSelect }: FleetGraphPro
                     fill="#94a3b8"
                     fontSize="10"
                   >
-                    {item.local ? "本机" : "其他端"} · {item.online ? "在线" : "离线"}
+                    {DEVICE_BADGE_LABEL[item.badge]} · {item.online ? "在线" : "离线"}
                   </text>
                 </g>
               );
@@ -746,7 +757,9 @@ export function FleetGraph({ items, selectedId, query, onSelect }: FleetGraphPro
       <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-slate-800 bg-slate-950/80 px-2.5 py-1.5 text-[10px] text-slate-400">
         <span className="text-sky-300">云端</span>
         <span className="text-emerald-300">本机</span>
-        <span className="text-indigo-300">其他端</span>
+        <span className="text-indigo-300">智能体平台</span>
+        <span className="text-amber-200">语音</span>
+        <span className="text-cyan-300">边缘</span>
         <span>实心已绑定</span>
         <span>空心未绑定</span>
         <span className="text-slate-500">拖拽平移 · 滚轮缩放</span>

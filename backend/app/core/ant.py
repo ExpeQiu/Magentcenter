@@ -76,6 +76,27 @@ def apply_dispatch(
     return kept
 
 
+_COMPUTER_PLATFORMS = {"darwin", "win32", "windows"}
+
+
+def endpoint_kind(node: dict) -> str:
+    """与侧栏同一套分组：语音、本地 PC 智能体平台、其余归智能硬件。"""
+    mode = str(node.get("mode") or "")
+    if mode == "voice":
+        return "voice"
+    if mode in ("mcp", "local") or node.get("self") is True:
+        return "pc"
+    platform = str(node.get("platform") or "").strip().lower()
+    if node.get("bound") and platform in _COMPUTER_PLATFORMS:
+        return "pc"
+    return "hardware"
+
+
+def eligible_for_ant(node: dict) -> bool:
+    """智能硬件和语音设备归 IOT，不进 Ant。"""
+    return endpoint_kind(node) == "pc"
+
+
 def _mains_from_nodes(nodes: list[dict]) -> dict[str, tuple[str, str]]:
     mains: dict[str, tuple[str, str]] = {}
     for node in nodes:
@@ -116,6 +137,13 @@ async def _load_policies() -> dict[str, str]:
 
 
 async def filter_roster(entries: list[dict], nodes: list[dict]) -> list[dict]:
+    known = {str(node.get("id") or ""): node for node in nodes}
+    entries = [
+        item
+        for item in entries
+        if str(item.get("node_id") or "") not in known
+        or eligible_for_ant(known[str(item.get("node_id") or "")])
+    ]
     rules = await _load_rules()
     policies = await _load_policies()
     filtered = apply_dispatch(
@@ -168,12 +196,11 @@ async def catalog(workspace_id: str = "") -> dict[str, Any]:
     nodes = await fleet_service.list_nodes(workspace_id)
     rules = await _load_rules()
     policies = await _load_policies()
-    mains = _mains_from_nodes(nodes)
+    ant_nodes = [node for node in nodes if eligible_for_ant(node)]
+    mains = _mains_from_nodes(ant_nodes)
     devices: list[dict[str, Any]] = []
     agent_count = 0
-    for node in nodes:
-        if (node.get("mode") or "") == "voice":
-            continue
+    for node in ant_nodes:
         node_id = str(node.get("id") or "")
         strategy = policies.get(node_id) or "role_first"
         online = bool(node.get("online"))

@@ -16,6 +16,7 @@ export const paths = {
     projectDetail: (id: string) => `/${slug}/projects/detail?id=${enc(id)}`,
     agents: () => `/${slug}/agents`,
     ant: () => `/${slug}/ant`,
+    iot: () => `/${slug}/iot`,
     agentDetail: (id: string) => `/${slug}/agents/${enc(id)}`,
     squads: () => `/${slug}/squads`,
     autopilots: () => `/${slug}/autopilots`,
