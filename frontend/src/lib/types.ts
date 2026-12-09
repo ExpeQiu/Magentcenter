@@ -154,6 +154,7 @@ export interface AntAgent {
   agent_id: string;
   name: string;
   model: string;
+  duty?: string;
   presence: "bound" | "seen" | string;
   kind: "main" | "sub" | string;
   enabled: boolean;

@@ -204,25 +204,24 @@ def _clean_agents(raw: Any) -> list[dict[str, str]]:
     return out
 
 
-def _with_reported_duty(
+def _sync_bound_agents(
     bound: list[dict[str, str]], reported: list[dict[str, str]]
 ) -> list[dict[str, str]]:
-    """心跳只给已绑定的智能体补职责，不改绑定范围。"""
-    duties = {
-        (item["runtime"], item["id"]): str(item.get("duty") or "")
-        for item in reported
-        if item.get("duty")
-    }
-    if not duties:
+    """空扫描不改绑定。非空扫描注销这次没再出现的子智能体，并更新职责。"""
+    if not reported:
         return bound
+    fresh = {(item["runtime"], item["id"]): item for item in reported}
     merged: list[dict[str, str]] = []
     for item in bound:
-        duty = duties.get((item["runtime"], item["id"])) or str(item.get("duty") or "")
+        nxt = fresh.get((item["runtime"], item["id"]))
+        if nxt is None:
+            continue
+        duty = str(nxt.get("duty") or "") or str(item.get("duty") or "")
         next_item = {
-            "id": item["id"],
-            "name": item["name"],
-            "runtime": item["runtime"],
-            "model": item.get("model") or "",
+            "id": nxt["id"],
+            "name": str(nxt.get("name") or item.get("name") or nxt["id"]),
+            "runtime": nxt["runtime"],
+            "model": str(nxt.get("model") or item.get("model") or ""),
         }
         if duty:
             next_item["duty"] = duty[:400]
@@ -898,10 +897,18 @@ async def heartbeat(
         if seen is not None:
             row.seen_json = _dump_agents(seen)
             logger.debug("fleet heartbeat scan node=%s seen=%d", row.id, len(seen))
+        dropped: list[dict[str, str]] = []
         if row.bound and seen is not None:
-            row.agents_json = _dump_agents(
-                _with_reported_duty(_load_agents(row.agents_json), seen)
-            )
+            previous = _load_agents(row.agents_json)
+            synced = _sync_bound_agents(previous, seen)
+            if seen:
+                kept = {(item["runtime"], item["id"]) for item in synced}
+                dropped = [
+                    item
+                    for item in previous
+                    if (item["runtime"], item["id"]) not in kept
+                ]
+            row.agents_json = _dump_agents(synced)
         if row.bound:
             row.runtimes_json = _dump_runtimes(
                 [a["runtime"] for a in _load_agents(row.agents_json)]
@@ -924,6 +931,15 @@ async def heartbeat(
         logger.info("fleet node online id=%s mode=%s", info["id"], info["mode"])
     else:
         logger.debug("fleet heartbeat id=%s", info["id"])
+    if dropped:
+        from app.core import ant as ant_service
+
+        await ant_service.forget_agents(info["id"], dropped)
+        logger.info(
+            "fleet heartbeat unregistered node=%s agents=%s",
+            info["id"],
+            ",".join(item["id"] for item in dropped),
+        )
     return info
 
 

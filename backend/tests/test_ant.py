@@ -1,6 +1,7 @@
 """Ant 登记册与分派过滤。"""
 
 import asyncio
+from datetime import datetime, timedelta
 
 from app.core import ant
 from app.models.db import FleetNodeRecord, create_tables, get_session_factory, init_db
@@ -35,6 +36,9 @@ def test_apply_dispatch_skips_disabled_and_main_only_subs():
 
 
 def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
+    from app.core import fleet
+
+    monkeypatch.setattr(fleet, "_read_link_file", lambda: {})
     init_db(f"sqlite+aiosqlite:///{tmp_path}/ant.db")
 
     async def scenario():
@@ -50,6 +54,7 @@ def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
                     platform="darwin",
                     agents_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"}]',
                     seen_json='[{"id":"main","name":"主","runtime":"openclaw"},{"id":"writer","name":"写作","runtime":"openclaw"},{"id":"qa","name":"测试","runtime":"openclaw"}]',
+                    last_seen=datetime.utcnow(),
                 )
             )
             await session.commit()
@@ -74,12 +79,15 @@ def test_catalog_keeps_seen_and_rule_roundtrip(tmp_path, monkeypatch):
         assert agents["writer"]["enabled"] is False
         assert agents["writer"]["callable"] is False
         assert agents["main"]["kind"] == "main"
-        assert agents["main"]["callable"] is False
+        assert agents["main"]["callable"] is True
 
     asyncio.run(scenario())
 
 
 def test_catalog_leaves_hardware_and_voice_out(tmp_path, monkeypatch):
+    from app.core import fleet
+
+    monkeypatch.setattr(fleet, "_read_link_file", lambda: {})
     init_db(f"sqlite+aiosqlite:///{tmp_path}/ant-iot.db")
 
     async def scenario():
@@ -117,6 +125,7 @@ def test_catalog_leaves_hardware_and_voice_out(tmp_path, monkeypatch):
                     platform="mcp",
                     agents_json='[{"id":"main","name":"嘉宝","runtime":"openclaw"}]',
                     seen_json="[]",
+                    last_seen=datetime.utcnow(),
                 )
             )
             await session.commit()
@@ -134,6 +143,48 @@ def test_catalog_leaves_hardware_and_voice_out(tmp_path, monkeypatch):
             ],
         )
         assert [item["node_id"] for item in kept] == ["desk"]
+
+    asyncio.run(scenario())
+
+
+def test_catalog_omits_offline_device_and_its_agents(tmp_path, monkeypatch):
+    from app.core import fleet
+
+    monkeypatch.setattr(fleet, "_read_link_file", lambda: {})
+    init_db(f"sqlite+aiosqlite:///{tmp_path}/ant-offline.db")
+
+    async def scenario():
+        await create_tables()
+        factory = get_session_factory()
+        async with factory() as session:
+            session.add(
+                FleetNodeRecord(
+                    id="gone",
+                    name="旧机器",
+                    bound=1,
+                    mode="mcp",
+                    platform="mcp",
+                    agents_json='[{"id":"info-agent","name":"info","runtime":"openclaw","duty":"职责：天气"}]',
+                    seen_json="[]",
+                    last_seen=datetime.utcnow() - timedelta(hours=2),
+                )
+            )
+            session.add(
+                FleetNodeRecord(
+                    id="live",
+                    name="在线桥",
+                    bound=1,
+                    mode="mcp",
+                    platform="mcp",
+                    agents_json='[{"id":"main","name":"嘉宝","runtime":"openclaw"}]',
+                    seen_json="[]",
+                    last_seen=datetime.utcnow(),
+                )
+            )
+            await session.commit()
+        data = await ant.catalog("")
+        assert [item["node_id"] for item in data["devices"]] == ["live"]
+        assert data["agent_count"] == 1
 
     asyncio.run(scenario())
 

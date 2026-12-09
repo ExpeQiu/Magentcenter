@@ -176,7 +176,7 @@ async def ping(session_id: str) -> dict[str, str]:
 
 async def register_agents(session_id: str, agents: Any, hostname: str = "") -> dict[str, Any]:
     """把这台 MCP 端报上来的子智能体写入名册。空名单表示平台上目前没有可登记的智能体。"""
-    from app.core.fleet import _clean_agents, _dump_agents, _dump_runtimes, _runtimes
+    from app.core.fleet import _clean_agents, _dump_agents, _dump_runtimes, _load_agents, _runtimes
 
     found = await require_session(session_id)
     cleaned = _clean_agents(agents)
@@ -186,6 +186,7 @@ async def register_agents(session_id: str, agents: Any, hostname: str = "") -> d
         node = await session.get(FleetNodeRecord, found["id"])
         if node is None or not node.bound:
             raise McpPairError(404, "会话不存在")
+        previous = _load_agents(node.agents_json)
         dumped = _dump_agents(cleaned)
         now = _now()
         node.agents_json = dumped
@@ -196,6 +197,17 @@ async def register_agents(session_id: str, agents: Any, hostname: str = "") -> d
         node.last_seen = now
         node.updated_at = now
         await session.commit()
+    fresh = {(item["runtime"], item["id"]) for item in cleaned}
+    removed = [item for item in previous if (item["runtime"], item["id"]) not in fresh]
+    if removed:
+        from app.core import ant as ant_service
+
+        await ant_service.forget_agents(found["id"], removed)
+        logger.info(
+            "mcp agents unregistered node=%s agents=%s",
+            found["id"],
+            ",".join(item["id"] for item in removed),
+        )
     logger.info("mcp agents registered node=%s count=%d", found["id"], len(cleaned))
     return {"id": found["id"], "name": found["name"], "agents": cleaned}
 

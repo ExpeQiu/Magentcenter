@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 BASE = os.environ.get("AGENTCENTER_MCP_URL", "http://47.113.225.93:8080/mcp")
 PAIR = os.environ.get("AGENTCENTER_PAIR_CODE", "")
@@ -149,6 +150,68 @@ def local_agents():
                 "model": str(item.get("model") or ""),
             }
         )
+    return attach_duties(agents)
+
+
+_DUTY_MARKS = ("职责", "Role", "Title", "负责", "团队", "定位", "Name")
+_DUTY_TEMPLATE = ("pick something", "fill this", "who am i", "your workspace")
+
+
+def excerpt_identity(text):
+    """与云端短名单同一套摘录：只要职责行。"""
+    lines = []
+    for line in (text or "").splitlines():
+        lowered = line.lower()
+        if any(mark in lowered for mark in _DUTY_TEMPLATE):
+            continue
+        stripped = line.strip(" -*#|>")
+        if not stripped or not any(mark in stripped for mark in _DUTY_MARKS):
+            continue
+        lines.append(stripped)
+    return " ".join(lines)[:400]
+
+
+def _openclaw_workspaces():
+    path = Path.home() / ".openclaw" / "openclaw.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    entries = (data.get("agents") or {}).get("entries") or {}
+    found = {}
+    if not isinstance(entries, dict):
+        return found
+    for agent_id, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        raw = str(entry.get("workspace") or "").strip()
+        if not raw:
+            continue
+        workspace = Path(raw).expanduser()
+        if workspace.is_dir():
+            found[str(agent_id)] = workspace
+    return found
+
+
+def attach_duties(agents):
+    """把 IDENTITY.md 里的职责行附到上报名单，云端才能按职责派发。"""
+    workspaces = _openclaw_workspaces()
+    home = Path.home() / ".openclaw" / "agents"
+    for agent in agents:
+        agent_id = str(agent.get("id") or "")
+        workspace = workspaces.get(agent_id) or (home / agent_id)
+        path = workspace / "IDENTITY.md"
+        if not path.is_file():
+            continue
+        try:
+            duty = excerpt_identity(path.read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            sys.stderr.write(f"agentcenter-mcp: duty skipped {agent_id} {exc}\n")
+            continue
+        if duty:
+            agent["duty"] = duty
     return agents
 
 

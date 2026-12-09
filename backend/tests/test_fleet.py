@@ -857,6 +857,61 @@ def test_removed_peer_is_not_restored(db, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_heartbeat_unregisters_subagent_missing_from_scan(db, monkeypatch):
+    from app.core import ant
+
+    async def scenario():
+        await create_tables()
+        monkeypatch.setattr(fleet.socket, "gethostname", lambda: "studio.local")
+        monkeypatch.setattr(fleet.platform, "system", lambda: "Darwin")
+        reported = await fleet.enroll(
+            enroll_token="secret",
+            expected_token="secret",
+            node_id="desk",
+            name="桌面",
+            agents=[
+                {"id": "main", "name": "嘉宝", "runtime": "openclaw"},
+                {"id": "info-agent", "name": "info", "runtime": "openclaw", "duty": "职责：天气查询"},
+            ],
+            hostname="desk.local",
+            platform="darwin",
+        )
+        await fleet.bind_selection(
+            node_id="desk",
+            name="桌面",
+            picks=[
+                {"id": "main", "runtime": "openclaw"},
+                {"id": "info-agent", "runtime": "openclaw"},
+            ],
+            registry=_Registry([]),
+        )
+        await ant.save_rule(
+            node_id="desk",
+            runtime="openclaw",
+            agent_id="info-agent",
+            enabled=True,
+            when_text="天气",
+            priority=3,
+        )
+        kept = await fleet.heartbeat(
+            reported["node_token"],
+            agents=[],
+            hostname="desk.local",
+        )
+        assert {item["id"] for item in kept["agents"]} == {"main", "info-agent"}
+        info = await fleet.heartbeat(
+            reported["node_token"],
+            agents=[{"id": "main", "name": "嘉宝", "runtime": "openclaw", "duty": "职责：指挥"}],
+            hostname="desk.local",
+        )
+        assert [item["id"] for item in info["agents"]] == ["main"]
+        assert info["agents"][0]["duty"] == "职责：指挥"
+        rules = await ant._load_rules()
+        assert ant.rule_key("desk", "openclaw", "info-agent") not in rules
+
+    asyncio.run(scenario())
+
+
 def test_cloud_dispatches_to_plugin_without_local_node(db, monkeypatch):
     """云端没有本机执行节点时，仍能把任务派给已绑定的边缘 OpenClaw。"""
 

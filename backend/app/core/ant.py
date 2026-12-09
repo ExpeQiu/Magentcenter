@@ -184,10 +184,38 @@ def _union_agents(node: dict) -> list[dict[str, Any]]:
                     "agent_id": agent_id,
                     "name": str(agent.get("name") or agent_id),
                     "model": str(agent.get("model") or ""),
+                    "duty": str(agent.get("duty") or ""),
                     "presence": presence,
                 }
             )
     return out
+
+
+async def forget_agents(node_id: str, agents: list[dict]) -> int:
+    """子智能体已从设备上报里消失时，删掉它的分派规则。"""
+    node_id = (node_id or "").strip().lower()
+    keys: list[str] = []
+    for agent in agents:
+        runtime = str(agent.get("runtime") or "")
+        agent_id = str(agent.get("id") or agent.get("agent_id") or "")
+        if runtime in ("openclaw", "hermes") and agent_id:
+            keys.append(rule_key(node_id, runtime, agent_id))
+    if not node_id or not keys:
+        return 0
+    factory = get_session_factory()
+    removed = 0
+    async with factory() as session:
+        for key in keys:
+            row = await session.get(AntRuleRecord, key)
+            if row is None:
+                continue
+            await session.delete(row)
+            removed += 1
+        if removed:
+            await session.commit()
+    if removed:
+        logger.info("ant rules forgotten node=%s count=%d", node_id, removed)
+    return removed
 
 
 async def catalog(workspace_id: str = "") -> dict[str, Any]:
@@ -200,7 +228,11 @@ async def catalog(workspace_id: str = "") -> dict[str, Any]:
     mains = _mains_from_nodes(ant_nodes)
     devices: list[dict[str, Any]] = []
     agent_count = 0
+    skipped_offline = 0
     for node in ant_nodes:
+        if not node.get("online"):
+            skipped_offline += 1
+            continue
         node_id = str(node.get("id") or "")
         strategy = policies.get(node_id) or "role_first"
         online = bool(node.get("online"))
@@ -244,9 +276,10 @@ async def catalog(workspace_id: str = "") -> dict[str, Any]:
             }
         )
     logger.info(
-        "ant catalog devices=%d agents=%d workspace=%s",
+        "ant catalog devices=%d agents=%d skipped_offline=%d workspace=%s",
         len(devices),
         agent_count,
+        skipped_offline,
         workspace_id or "-",
     )
     return {"devices": devices, "agent_count": agent_count}

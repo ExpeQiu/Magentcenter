@@ -95,7 +95,7 @@ export function AntPage() {
     <>
       <PageHeader
         title="Ant"
-        description="智能体平台上的智能体。在线、已绑定、且规则允许的才会被超级 AI 派发。智能硬件和语音设备在 IOT。"
+        description="智能体平台上的智能体。离线设备不留在这张登记册；子智能体不再上报就会注销。在线、已绑定、且规则允许的才会被超级 AI 派发。智能硬件和语音设备在 IOT。"
       />
       {error && <p className="mb-3 text-sm text-rose-300">{error}</p>}
       {notice && <p className="mb-3 text-sm text-emerald-300">{notice}</p>}
@@ -193,6 +193,9 @@ function AgentCard({
         <p className="mt-1 truncate text-xs text-slate-500">
           {agent.runtime} · {agent.agent_id}
         </p>
+        {agent.duty ? (
+          <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-slate-400">{agent.duty}</p>
+        ) : null}
         <p className="mt-2 flex items-center justify-between gap-2 text-xs">
           <span className="text-slate-400">{agent.kind === "main" ? "main" : "子角色"}</span>
           <span className={agent.callable ? "text-emerald-300" : "text-slate-400"}>

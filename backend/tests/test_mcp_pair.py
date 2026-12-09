@@ -240,6 +240,80 @@ def test_register_agents_lists_openclaw_children(mcp_app):
         assert matched[0]["online"] is True
 
 
+def test_reregister_drops_missing_subagent_and_its_rule(mcp_app):
+    from app.core import ant
+
+    with TestClient(mcp_app) as client:
+        unlocked = client.post("/api/session/unlock", json={"code": ENTRY})
+        token = unlocked.json()["token"]
+        session = {"X-AgentCenter-Session": token}
+        minted = client.post("/api/mcp/pair", headers=session)
+        code = parse_qs(urlparse(minted.json()["pair_url"]).query)["pair"][0]
+        headers = {"Accept": "application/json, text/event-stream"}
+        first = client.post("/mcp", params={"pair": code}, json=_initialize(), headers=headers)
+        sid = first.headers.get("mcp-session-id")
+        registered = client.post(
+            "/mcp",
+            json=_tool(
+                sid,
+                "register_agents",
+                {
+                    "hostname": "qiubin2021",
+                    "agents": [
+                        {"id": "main", "name": "嘉宝", "runtime": "openclaw", "duty": "职责：指挥"},
+                        {
+                            "id": "info-agent",
+                            "name": "info",
+                            "runtime": "openclaw",
+                            "duty": "职责：天气查询",
+                        },
+                    ],
+                },
+                7,
+            ),
+            headers={**headers, "Mcp-Session-Id": sid},
+        )
+        assert registered.status_code == 200
+        payload = json.loads(registered.json()["result"]["content"][0]["text"])
+        node_id = payload["id"]
+
+        async def remember():
+            await ant.save_rule(
+                node_id=node_id,
+                runtime="openclaw",
+                agent_id="info-agent",
+                enabled=True,
+                when_text="天气",
+                priority=2,
+            )
+
+        asyncio.run(remember())
+        again = client.post(
+            "/mcp",
+            json=_tool(
+                sid,
+                "register_agents",
+                {
+                    "hostname": "qiubin2021",
+                    "agents": [
+                        {"id": "main", "name": "嘉宝", "runtime": "openclaw", "duty": "职责：指挥"},
+                    ],
+                },
+                8,
+            ),
+            headers={**headers, "Mcp-Session-Id": sid},
+        )
+        assert again.status_code == 200
+        body = json.loads(again.json()["result"]["content"][0]["text"])
+        assert [item["id"] for item in body["agents"]] == ["main"]
+
+        async def rules():
+            return await ant._load_rules()
+
+        saved = asyncio.run(rules())
+        assert ant.rule_key(node_id, "openclaw", "info-agent") not in saved
+
+
 def _tool(sid: str, name: str, arguments: dict, req_id: int) -> dict:
     return {
         "jsonrpc": "2.0",
