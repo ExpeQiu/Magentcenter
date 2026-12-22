@@ -1263,21 +1263,38 @@ async def _ask_model(
     from app.core.dispatch_rank import prepare_shortlist, record_outcome, resolve_choice
 
     # 闲聊由超级AI直接回答，不拿职责短名单挡模型。
+    # 模型仍要看到真实名册，避免把已注册角色说成空名单。
     chat_only = not needs_agent(raw, roster)
     if chat_only:
         shortlist = []
-        logger.info("super_ai chat run_id=%s dispatch=skip", run_id)
+        model_roster = roster
+        allow_dispatch = False
+        logger.info(
+            "super_ai chat run_id=%s dispatch=skip roster=%d",
+            run_id,
+            len(roster),
+        )
     else:
         shortlist = prepare_shortlist(raw, roster)
         logger.info("super_ai shortlist run_id=%s kept=%d", run_id, len(shortlist))
-        if not shortlist:
-            logger.info("super_ai shortlist empty run_id=%s ask_model=reply", run_id)
+        if shortlist:
+            model_roster = shortlist
+            allow_dispatch = True
+        else:
+            model_roster = roster
+            allow_dispatch = False
+            logger.info(
+                "super_ai shortlist empty run_id=%s ask_model=reply roster=%d",
+                run_id,
+                len(roster),
+            )
     decision = await llm.complete(
         run_id=run_id,
         user_text=raw,
         history=history,
-        roster=shortlist,
+        roster=model_roster,
         knowledge=knowledge,
+        allow_dispatch=allow_dispatch,
     )
     if decision is not None and decision.action == "dispatch" and not needs_agent(raw, roster):
         if promises_followup(decision.text or ""):

@@ -16,6 +16,24 @@ def test_system_prompt_carries_knowledge_facts():
     assert "知识库里没有" in text
 
 
+def test_system_prompt_chat_keeps_roster_and_forbids_empty_claim():
+    roster = [
+        {"node_id": "mcp-7c0ddd74", "runtime": "openclaw", "agent_id": "main", "name": "嘉宝"},
+        {
+            "node_id": "mcp-7c0ddd74",
+            "runtime": "openclaw",
+            "agent_id": "info-agent",
+            "name": "info-agent",
+        },
+    ]
+    text = llm._system_prompt(roster, [], allow_dispatch=False)
+    assert "嘉宝" in text
+    assert "info-agent" in text
+    assert "名册：[]" not in text
+    assert "本轮不要派发" in text
+    assert "不要说名册是空的" in text
+
+
 def test_saved_provider_beats_later_env(monkeypatch, tmp_path):
     path = tmp_path / "super_ai.json"
     monkeypatch.setattr(llm, "provider_path", lambda: path)

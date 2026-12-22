@@ -172,7 +172,12 @@ def _mock_decision() -> Decision:
     return Decision(action="reply", text=MOCK_REPLY)
 
 
-def _system_prompt(roster: list[dict[str, Any]], knowledge: list[str] | None = None) -> str:
+def _system_prompt(
+    roster: list[dict[str, Any]],
+    knowledge: list[str] | None = None,
+    *,
+    allow_dispatch: bool = True,
+) -> str:
     brief = [
         {
             "node_id": item.get("node_id") or "",
@@ -189,18 +194,30 @@ def _system_prompt(roster: list[dict[str, Any]], knowledge: list[str] | None = N
         }
         for item in roster
     ]
+    if allow_dispatch:
+        turn_rule = (
+            "只有复杂、专业的问题，或用户指定了名册里的角色，才派发："
+            '{"action":"dispatch","node_id":"...","runtime":"openclaw或hermes","agent_id":"...","prompt":"...","text":"已交给谁"}。'
+            "连接、是否在线、闲聊、一句就能答的，不要 dispatch。"
+            "node_id、runtime、agent_id 必须来自下面的候选，不能编造。"
+            "候选已经按职责和小队收窄。does 对得上才派；avoids 对得上就不要派给该人。"
+            "同一小队里 priority 数字小的优先。kind=main 只在用户点名，或候选里没有更贴的子角色时使用。"
+            "候选为空时不要 dispatch。"
+        )
+    else:
+        turn_rule = (
+            "本轮不要派发，只回答。"
+            "名册非空时必须按下面的名册如实说明有哪些角色和职责，不要说名册是空的，"
+            "也不要让用户再去同步 node_id、runtime 或 agent_id。"
+            "用户问能不能派、有哪些智能体时，直接根据名册回答。"
+        )
     return (
         "你是超级AI，只负责对话和派发，自己不执行任务。"
         "只输出一个 JSON 对象，不要 Markdown。"
         "简单问题直接回答，text 必须是口语，不能空："
         ' {"action":"reply","text":"..."}。'
-        "只有复杂、专业的问题，或用户指定了名册里的角色，才派发："
-        '{"action":"dispatch","node_id":"...","runtime":"openclaw或hermes","agent_id":"...","prompt":"...","text":"已交给谁"}。'
-        "连接、是否在线、闲聊、一句就能答的，不要 dispatch。"
-        "node_id、runtime、agent_id 必须来自下面的候选，不能编造。"
-        "候选已经按职责和小队收窄。does 对得上才派；avoids 对得上就不要派给该人。"
-        "同一小队里 priority 数字小的优先。kind=main 只在用户点名，或候选里没有更贴的子角色时使用。"
-        "候选为空时不要 dispatch。每一轮都必须有可朗读的 text。"
+        f"{turn_rule}"
+        "每一轮都必须有可朗读的 text。"
         "个人事实、地址、职业、日程和已有决定只依据下面的知识库原文，不要编造。"
         "知识库没有对应内容时，直接说知识库里没有。闲聊、任务和系统状态不受这条限制。"
         f"名册：{json.dumps(brief, ensure_ascii=False)}"
@@ -294,6 +311,7 @@ async def complete(
     history: list[dict[str, str]],
     roster: list[dict[str, Any]],
     knowledge: list[str] | None = None,
+    allow_dispatch: bool = True,
 ) -> Decision | None:
     """模型不可用时返回 None。Mock 不发 HTTP。"""
     started = time.perf_counter()
@@ -314,7 +332,7 @@ async def complete(
         return None
 
     messages: list[dict[str, str]] = [
-        {"role": "system", "content": _system_prompt(roster, knowledge)}
+        {"role": "system", "content": _system_prompt(roster, knowledge, allow_dispatch=allow_dispatch)}
     ]
     for item in history[-8:]:
         role = item.get("role") or "user"

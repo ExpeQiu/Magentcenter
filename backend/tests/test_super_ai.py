@@ -607,6 +607,95 @@ def test_chat_answers_when_duty_shortlist_empty(monkeypatch):
     assert result.reply != "没有对上职责匹配的智能体，这件事我直接回答。"
 
 
+def _live_roster():
+    return [
+        {
+            "node_id": "mcp-7c0ddd74",
+            "runtime": "openclaw",
+            "agent_id": "main",
+            "name": "嘉宝",
+            "duty": "",
+            "when": "负责：主人的个人事物",
+            "kind": "main",
+            "local": False,
+            "priority": 1,
+        },
+        {
+            "node_id": "mcp-7c0ddd74",
+            "runtime": "openclaw",
+            "agent_id": "info-agent",
+            "name": "info-agent",
+            "duty": "",
+            "when": "负责：查询信息，包括联网检索",
+            "kind": "sub",
+            "local": False,
+            "priority": 2,
+        },
+    ]
+
+
+def test_chat_passes_real_roster_to_model(monkeypatch):
+    """问能不能派、问 Ant 里有谁时，模型必须看到已注册名册。"""
+    from app.core import super_ai_llm as llm
+
+    _mock(monkeypatch, True)
+    captured: list[dict] = []
+
+    async def _complete(**kwargs):
+        captured.append(kwargs)
+        return llm.Decision(action="reply", text="名册里有嘉宝和 info-agent。")
+
+    async def _roster(*_args, **_kwargs):
+        return _live_roster()
+
+    monkeypatch.setattr("app.core.super_ai.list_roster", _roster)
+    monkeypatch.setattr("app.core.super_ai_llm.complete", _complete)
+    tasks = _Tasks()
+
+    async def _run():
+        first = await _turn("你可以分派任务吗", tasks)
+        second = await _turn("/ant/ 中有两个智能体", tasks)
+        return first, second
+
+    first, second = asyncio.run(_run())
+    assert first.dispatch is False
+    assert second.dispatch is False
+    assert tasks.created == []
+    assert len(captured) == 2
+    for call in captured:
+        names = {item.get("name") for item in call.get("roster") or []}
+        assert names == {"嘉宝", "info-agent"}
+        assert call.get("allow_dispatch") is False
+
+
+def test_unmatched_duty_still_shows_roster_to_model(monkeypatch):
+    """职责对不上时可以不派，但不能把名册说成空的。"""
+    from app.core import super_ai_llm as llm
+
+    _mock(monkeypatch, True)
+    captured: list[dict] = []
+
+    async def _complete(**kwargs):
+        captured.append(kwargs)
+        return llm.Decision(action="reply", text="名册里暂时没有对口角色。")
+
+    async def _roster(*_args, **_kwargs):
+        return _live_roster()
+
+    monkeypatch.setattr("app.core.super_ai.list_roster", _roster)
+    monkeypatch.setattr("app.core.super_ai_llm.complete", _complete)
+
+    async def _run():
+        return await _turn("帮我分析持仓", _Tasks())
+
+    result = asyncio.run(_run())
+    assert result.dispatch is False
+    assert captured
+    names = {item.get("name") for item in captured[0].get("roster") or []}
+    assert names == {"嘉宝", "info-agent"}
+    assert captured[0].get("allow_dispatch") is False
+
+
 def test_task_status_reads_current_task():
     tasks = _Tasks()
 
