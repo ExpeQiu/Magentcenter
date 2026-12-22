@@ -822,10 +822,6 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
     return entries
 
 
-def _direct_reply() -> str:
-    return "没有对上职责匹配的智能体，这件事我直接回答。"
-
-
 async def _ask_model(
     run_id,
     raw,
@@ -862,11 +858,16 @@ async def _ask_model(
             logger.exception("super_ai session read failed run_id=%s", run_id)
     from app.core.dispatch_rank import prepare_shortlist, record_outcome, resolve_choice
 
-    shortlist = prepare_shortlist(raw, roster)
-    logger.info("super_ai shortlist run_id=%s kept=%d", run_id, len(shortlist))
-    if not shortlist:
-        logger.info("super_ai shortlist empty run_id=%s reply=direct", run_id)
-        return _finish(run_id, "chat", "", _direct_reply(), started=started, workspace=workspace)
+    # 闲聊由超级AI直接回答，不拿职责短名单挡模型。
+    chat_only = not needs_agent(raw, roster)
+    if chat_only:
+        shortlist = []
+        logger.info("super_ai chat run_id=%s dispatch=skip", run_id)
+    else:
+        shortlist = prepare_shortlist(raw, roster)
+        logger.info("super_ai shortlist run_id=%s kept=%d", run_id, len(shortlist))
+        if not shortlist:
+            logger.info("super_ai shortlist empty run_id=%s ask_model=reply", run_id)
     decision = await llm.complete(
         run_id=run_id,
         user_text=raw,
@@ -951,11 +952,15 @@ async def _ask_model(
             workspace=workspace,
         )
     if status == "unmatched" or chosen is None:
+        reply = (decision.text or "").strip()
+        if not reply or _claims_handoff(reply) or promises_followup(reply):
+            reply = "当前没有对上可执行的智能体。"
+        logger.info("super_ai dispatch unmatched run_id=%s reply=chat", run_id)
         return _finish(
             run_id,
             "chat",
             "",
-            _direct_reply(),
+            reply,
             started=started,
             workspace=workspace,
         )

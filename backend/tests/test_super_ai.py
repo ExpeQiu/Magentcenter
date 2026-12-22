@@ -3,10 +3,20 @@
 import asyncio
 from datetime import datetime, timezone
 
+import pytest
+
 from app.core.super_ai import handle_turn, parse_turn
+from app.models.db import create_tables, init_db
 from app.models.schemas import AgentInfo, SuperAiPending, TaskInfo
 
 _NOW = datetime.now(timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _super_ai_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
+    init_db(f"sqlite+aiosqlite:///{tmp_path}/super_ai.db")
+    asyncio.run(create_tables())
 
 
 def _task(**kwargs) -> TaskInfo:
@@ -504,3 +514,54 @@ def test_session_keeps_recent_turns(monkeypatch, tmp_path):
     assert rows[0]["text"] == "你好"
     assert rows[1]["role"] == "assistant"
     assert "超级AI" in rows[1]["text"]
+
+
+def test_chat_answers_when_duty_shortlist_empty(monkeypatch):
+    """闲聊对不上职责时，仍由超级AI直接回答，不回分派套话。"""
+    from app.core import super_ai_llm as llm
+
+    _mock(monkeypatch, True)
+
+    async def _roster(*_args, **_kwargs):
+        return [
+            {
+                "node_id": "mcp-7c0ddd74",
+                "runtime": "openclaw",
+                "agent_id": "main",
+                "name": "嘉宝",
+                "duty": "",
+                "when": "负责：主人的个人事物",
+                "kind": "main",
+                "local": False,
+                "priority": 1,
+            },
+            {
+                "node_id": "mcp-7c0ddd74",
+                "runtime": "openclaw",
+                "agent_id": "info-agent",
+                "name": "info-agent",
+                "duty": "",
+                "when": "负责：查询信息，包括联网检索",
+                "kind": "sub",
+                "local": False,
+                "priority": 2,
+            },
+        ]
+
+    monkeypatch.setattr("app.core.super_ai.list_roster", _roster)
+    tasks = _Tasks()
+
+    async def _run():
+        return await _turn("hello", tasks)
+
+    try:
+        result = asyncio.run(_run())
+    finally:
+        llm.inject_mock(None)
+    assert result.intent == "chat"
+    assert result.dispatch is False
+    assert result.task_id == ""
+    assert tasks.created == []
+    assert "超级AI" in result.reply
+    assert "没有对上职责匹配的智能体" not in result.reply
+    assert result.reply != "没有对上职责匹配的智能体，这件事我直接回答。"
