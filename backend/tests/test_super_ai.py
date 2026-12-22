@@ -49,6 +49,17 @@ def test_list_tasks_intent():
     assert parsed.service == "tasks"
 
 
+def test_task_control_intents():
+    from app.core.super_ai import parse_task_control
+
+    assert parse_task_control("这个任务怎么样了").intent == "task_status"
+    assert parse_task_control("取消这个任务").intent == "cancel_task"
+    assert parse_task_control("重试刚才的任务").intent == "retry_task"
+    assert parse_task_control("改派给远方").intent == "reassign_task"
+    assert parse_task_control("停止全部任务").intent == "stop_all"
+    assert parse_task_control("hello") is None
+
+
 def test_create_task_waits_for_confirm():
     parsed = parse_turn("帮我建一个任务：整理本周输出", None, "", "cyber")
     assert parsed.intent == "create_task"
@@ -114,6 +125,9 @@ class _Registry:
 class _Tasks:
     def __init__(self):
         self.created = []
+        self.rows = {"t1": _task()}
+        self.cancelled = []
+        self.retried = []
 
     async def list_tasks(
         self,
@@ -127,13 +141,39 @@ class _Tasks:
         node_id=None,
         remote_only=False,
     ):
-        if status == "running":
-            return [_task()], 1
-        return [], 0
+        items = list(self.rows.values())
+        if status:
+            items = [item for item in items if item.status == status]
+        return items, len(items)
 
     async def create_task(self, req):
         self.created.append(req)
-        return _task(id="t9", agent_id=req.agent_id, prompt=req.prompt, status="queued")
+        task = _task(id="t9", agent_id=req.agent_id, prompt=req.prompt, status="queued")
+        self.rows[task.id] = task
+        return task
+
+    async def get_task(self, task_id):
+        return self.rows.get(task_id)
+
+    async def cancel_task(self, task_id):
+        task = self.rows.get(task_id)
+        if task is None:
+            return None
+        task.status = "cancelled"
+        self.cancelled.append(task_id)
+        return task
+
+    async def retry_task(self, task_id):
+        task = self.rows[task_id]
+        retried = _task(
+            id="t-retry",
+            agent_id=task.agent_id,
+            prompt=task.prompt,
+            status="queued",
+        )
+        self.rows[retried.id] = retried
+        self.retried.append(task_id)
+        return retried
 
 
 class _Monitor:
@@ -565,3 +605,148 @@ def test_chat_answers_when_duty_shortlist_empty(monkeypatch):
     assert "超级AI" in result.reply
     assert "没有对上职责匹配的智能体" not in result.reply
     assert result.reply != "没有对上职责匹配的智能体，这件事我直接回答。"
+
+
+def test_task_status_reads_current_task():
+    tasks = _Tasks()
+
+    async def _run():
+        return await _turn("这个任务怎么样了", tasks)
+
+    result = asyncio.run(_run())
+    assert result.intent == "task_status"
+    assert result.task_id == "t1"
+    assert "执行中" in result.reply
+    assert "整理周报" in result.reply
+
+
+def test_cancel_targets_current_task_only(monkeypatch):
+    async def _wid(slug):
+        return "ws-1"
+
+    monkeypatch.setattr("app.core.super_ai.workspace_service.resolve_workspace_id", _wid)
+    tasks = _Tasks()
+    tasks.rows.clear()
+
+    async def _run():
+        created = await handle_turn(
+            "帮我建一个任务：整理本周输出",
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=_Registry(),
+            task_manager=tasks,
+            monitor=_Monitor(),
+            session_id="sess-cancel",
+        )
+        tasks.rows["t2"] = _task(id="t2", prompt="另一件", status="queued")
+        cancelled = await handle_turn(
+            "取消这个任务",
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=_Registry(),
+            task_manager=tasks,
+            monitor=_Monitor(),
+            session_id="sess-cancel",
+        )
+        return created, cancelled
+
+    created, result = asyncio.run(_run())
+    assert created.task_id == "t9"
+    assert result.intent == "cancel_task"
+    assert tasks.cancelled == ["t9"]
+    assert tasks.rows["t2"].status == "queued"
+    assert "已取消" in result.reply
+
+
+def test_retry_failed_task(monkeypatch):
+    async def _wid(slug):
+        return "ws-1"
+
+    monkeypatch.setattr("app.core.super_ai.workspace_service.resolve_workspace_id", _wid)
+    tasks = _Tasks()
+    tasks.rows.clear()
+
+    async def _run():
+        created = await handle_turn(
+            "帮我建一个任务：整理本周输出",
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=_Registry(),
+            task_manager=tasks,
+            monitor=_Monitor(),
+            session_id="sess-retry",
+        )
+        tasks.rows[created.task_id].status = "failed"
+        tasks.rows[created.task_id].error = "boom"
+        return await handle_turn(
+            "重试刚才的任务",
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=_Registry(),
+            task_manager=tasks,
+            monitor=_Monitor(),
+            session_id="sess-retry",
+        )
+
+    result = asyncio.run(_run())
+    assert result.intent == "retry_task"
+    assert tasks.retried == ["t9"]
+    assert result.task_id == "t-retry"
+    assert "已重试" in result.reply
+
+
+def test_reassign_cancels_and_dispatches_named_agent(monkeypatch):
+    async def _roster(*_args, **_kwargs):
+        return [
+            {
+                "node_id": "",
+                "runtime": "openclaw",
+                "agent_id": "a1",
+                "name": "助手",
+                "local": True,
+            },
+            {
+                "node_id": "mac-2",
+                "runtime": "hermes",
+                "agent_id": "h1",
+                "name": "远方",
+                "local": False,
+            },
+        ]
+
+    calls = []
+
+    async def _peer(**kwargs):
+        calls.append(kwargs)
+        return {"id": "t-remote", "status": "queued"}
+
+    async def _wid(slug):
+        return "ws-1"
+
+    monkeypatch.setattr("app.core.super_ai.list_roster", _roster)
+    monkeypatch.setattr("app.core.super_ai.fleet_service.call_peer_as_cloud", _peer)
+    monkeypatch.setattr("app.core.super_ai.workspace_service.resolve_workspace_id", _wid)
+    tasks = _Tasks()
+
+    async def _run():
+        return await handle_turn(
+            "改派给远方",
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=_Registry(),
+            task_manager=tasks,
+            monitor=_Monitor(),
+            session_id="sess-reassign",
+        )
+
+    result = asyncio.run(_run())
+    assert result.intent == "reassign_task"
+    assert tasks.cancelled == ["t1"]
+    assert calls[0]["agent_id"] == "h1"
+    assert "远方" in result.reply
+    assert result.task_id == "t-remote"

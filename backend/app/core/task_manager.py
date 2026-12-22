@@ -834,6 +834,7 @@ class TaskManager:
         if task.status not in ("failed", "cancelled", "timeout"):
             raise ValueError(f"task {task_id} cannot be retried (status={task.status})")
 
+        origin = task.origin if task.origin in ("local", "super_ai") else "local"
         req = CreateTaskRequest(
             agent_id=task.agent_id,
             prompt=task.prompt,
@@ -845,6 +846,7 @@ class TaskManager:
             due_date=task.due_date or "",
             resume_session_id=task.session_id or None,
             node_id=task.node_id or "",
+            origin=origin,
         )
         return await self.create_task(req)
 

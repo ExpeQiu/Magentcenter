@@ -841,12 +841,24 @@ export interface DevicePairClaim {
 }
 
 export interface SuperAiPending {
-  action: "create_task" | "call_peer";
+  action:
+    | "create_task"
+    | "call_peer"
+    | "ant_rule"
+    | "ant_policy"
+    | "fleet_bind"
+    | "fleet_unbind"
+    | "fleet_remove"
+    | "knowledge_write"
+    | "settings_roots"
+    | "settings_alert"
+    | "settings_provider";
   prompt: string;
-  agent_id: string;
+  agent_id?: string;
   agent_name: string;
   runtime: "openclaw" | "hermes";
   node_id?: string;
+  payload?: Record<string, unknown>;
 }
 
 export interface SuperAiTurnRequest {

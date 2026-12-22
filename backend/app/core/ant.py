@@ -336,6 +336,22 @@ async def save_rule(
     }
 
 
+async def read_rule(*, node_id: str, runtime: str, agent_id: str) -> dict[str, Any]:
+    rules = await _load_rules()
+    rule = rules.get(rule_key(node_id, runtime, agent_id)) or {}
+    return {
+        "enabled": True if "enabled" not in rule else bool(rule["enabled"]),
+        "when_text": str(rule.get("when_text") or ""),
+        "priority": clamp_priority(rule.get("priority", 5)),
+    }
+
+
+async def read_policy(node_id: str) -> str:
+    policies = await _load_policies()
+    strategy = policies.get((node_id or "").strip().lower()) or "role_first"
+    return strategy if strategy in STRATEGIES else "role_first"
+
+
 async def save_policy(*, node_id: str, strategy: str) -> dict[str, Any]:
     node_id = (node_id or "").strip().lower()
     if not node_id:

@@ -90,6 +90,24 @@ _PROMISE = ("稍等", "我去问", "去查", "问一下", "查一下", "我去�
 _FLEET = ("哪台设备", "设备在线", "在线设备", "多端状态", "有哪些设备")
 _OPEN_AGAIN = ("打开刚才那个", "打开刚才", "打开它")
 _HELP = ("帮助", "你是谁", "你能做什么", "你会什么")
+_TASK_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_STOP_ALL = ("全部停止", "停止全部", "停止所有", "取消全部任务", "全部取消")
+_CANCEL_ONE = (
+    "取消这个任务",
+    "取消刚才的任务",
+    "取消刚才那个",
+    "取消任务",
+    "停止这个任务",
+    "停止任务",
+    "别做了",
+    "不要做了",
+)
+_RETRY = ("重试", "再试一次", "再做一遍", "重新执行", "再跑一次")
+_REASSIGN = ("改派", "换给", "改交给", "转给")
+_STATUS_ASK = ("怎么样", "进度", "好了吗", "完成了吗", "状态", "做到哪", "结果如何", "结果怎样")
+_THIS_TASK = ("这个任务", "刚才的任务", "刚才那个任务", "那个任务", "当前任务", "这条任务")
 
 _NAV = {
     "任务": "tasks",
@@ -138,6 +156,8 @@ def knowledge_facts(hit) -> str:
 _HELP_REPLY = (
     "我可以查进行中的任务、帮你建任务、查知识库、看技能和最近产出，"
     "也可以看系统与设备是否在线。分配任务会直接交给已绑定的智能体。"
+    "派出之后，可以问这条任务的进度，也可以取消、重试或改派给其他智能体。"
+    "智能体配置、多端绑定、知识库写入和设置，我会先说明改动，等你确认后再写入。"
 )
 
 
@@ -148,6 +168,19 @@ class Parsed:
     query: str = ""
     href: str = ""
     active_only: bool = False
+
+
+async def _store_pending(session_id: str, pending: SuperAiPending | None) -> None:
+    if not (session_id or "").strip():
+        return
+    from app.core import super_ai_session as sessions
+
+    try:
+        await sessions.save_pending(
+            session_id, pending.model_dump() if pending is not None else None
+        )
+    except Exception:
+        logger.exception("super_ai pending persist failed session=%s", session_id[:12])
 
 
 def _slug(raw: str) -> str:
@@ -221,6 +254,31 @@ def parse_turn(
     if any(k in raw for k in _SYSTEM):
         return Parsed("system", "system")
     return Parsed("unknown", "")
+
+
+def parse_task_control(text: str) -> Parsed | None:
+    """任务闭环管控：查进度、取消、重试、改派。认不出则返回 None。"""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    task_id = ""
+    found = _TASK_UUID.search(raw)
+    if found:
+        task_id = found.group(0)
+    if any(k in raw for k in _STOP_ALL):
+        return Parsed("stop_all", "tasks", query=task_id)
+    if any(k in raw for k in _REASSIGN):
+        return Parsed("reassign_task", "tasks", query=task_id)
+    if any(k in raw for k in _RETRY):
+        return Parsed("retry_task", "tasks", query=task_id)
+    if raw in {"停止", "取消"} or any(k in raw for k in _CANCEL_ONE):
+        return Parsed("cancel_task", "tasks", query=task_id)
+    asked = any(k in raw for k in _STATUS_ASK) or any(k in raw for k in _THIS_TASK)
+    if task_id and (asked or "任务" in raw):
+        return Parsed("task_status", "tasks", query=task_id)
+    if asked and (any(k in raw for k in _THIS_TASK) or "任务" in raw):
+        return Parsed("task_status", "tasks", query=task_id)
+    return None
 
 
 def _finish(
@@ -326,9 +384,11 @@ async def handle_turn(
         origin=origin,
         client_id=client_id,
     )
+    if (session_id or "").strip():
+        await _store_pending(session_id, result.pending)
     if raw and (session_id or "").strip() and result.intent != "empty":
         try:
-            await sessions.remember(session_id, raw, result.reply)
+            await sessions.remember(session_id, raw, result.reply, task_id=result.task_id)
         except Exception:
             logger.exception("super_ai session write failed session=%s", (session_id or "")[:12])
     try:
@@ -392,6 +452,256 @@ async def _stop_active_work(
     return _finish(run_id, "cancel", "tasks", reply, started=started, workspace=workspace)
 
 
+async def _resolve_session_task(
+    text: str,
+    task_id: str,
+    task_manager,
+    *,
+    workspace: str,
+    session_id: str,
+):
+    wanted = (task_id or "").strip()
+    if not wanted:
+        found = _TASK_UUID.search(text or "")
+        if found:
+            wanted = found.group(0)
+    if not wanted and session_id:
+        from app.core import super_ai_session as sessions
+
+        wanted = await sessions.last_task_id(session_id)
+    if wanted:
+        task = await task_manager.get_task(wanted)
+        if task is None:
+            return None, f"没有找到任务 {wanted}。"
+        return task, ""
+    try:
+        items, _total = await task_manager.list_tasks(
+            workspace_id=workspace, page=1, page_size=20
+        )
+    except Exception:
+        logger.exception("super_ai resolve task list failed workspace=%s", workspace)
+        items = []
+    active = [
+        item
+        for item in items
+        if (getattr(item, "status", "") or "") in {"queued", "running"}
+    ]
+    if len(active) == 1:
+        return active[0], ""
+    if len(items) == 1:
+        return items[0], ""
+    if not items:
+        return None, "当前没有可操作的任务。"
+    return None, "请说明要操作哪一条任务，可以说任务编号，或先问有哪些进行中的任务。"
+
+
+def _task_status_reply(task) -> str:
+    label = _STATUS.get(task.status, task.status or "未知")
+    title = _clip(task.prompt)
+    if task.status == "completed":
+        result = extract_result_text(task.output or "") or "任务已完成。"
+        return f"任务「{title}」已完成。{result}"
+    if task.status in {"failed", "timeout"}:
+        err = extract_result_text(task.error or "") or ("任务执行超时。" if task.status == "timeout" else "任务失败。")
+        return f"任务「{title}」{label}。{err}"
+    if task.status == "cancelled":
+        return f"任务「{title}」已取消。"
+    return f"任务「{title}」当前{label}。"
+
+
+async def _cancel_session_task(
+    run_id,
+    task_id: str,
+    task_manager,
+    *,
+    started,
+    workspace,
+    session_id: str,
+    text: str = "",
+):
+    task, err = await _resolve_session_task(
+        text, task_id, task_manager, workspace=workspace, session_id=session_id
+    )
+    if task is None:
+        return _finish(run_id, "cancel_task", "tasks", err, started=started, workspace=workspace)
+    if task.status in {"completed", "failed", "timeout", "cancelled"}:
+        return _finish(
+            run_id,
+            "cancel_task",
+            "tasks",
+            _task_status_reply(task),
+            href=_href(workspace, "tasks/detail", f"id={task.id}"),
+            task_id=task.id,
+            task_status=task.status,
+            started=started,
+            workspace=workspace,
+        )
+    updated = await task_manager.cancel_task(task.id)
+    status = getattr(updated, "status", "") or "cancelled"
+    reply = f"已取消任务「{_clip(task.prompt)}」。"
+    if status == "running":
+        reply = f"已请求取消任务「{_clip(task.prompt)}」，正在停下。"
+    logger.info("super_ai cancel task run_id=%s task_id=%s status=%s", run_id, task.id, status)
+    return _finish(
+        run_id,
+        "cancel_task",
+        "tasks",
+        reply,
+        href=_href(workspace, "tasks/detail", f"id={task.id}"),
+        task_id=task.id,
+        task_status=status,
+        started=started,
+        workspace=workspace,
+    )
+
+
+async def _handle_task_control(
+    run_id,
+    raw: str,
+    control: Parsed,
+    registry,
+    task_manager,
+    *,
+    started,
+    workspace,
+    session_id: str,
+    origin: str,
+):
+    if control.intent == "stop_all":
+        return await _stop_active_work(
+            task_manager, workspace=workspace, run_id=run_id, started=started
+        )
+    if control.intent == "cancel_task":
+        return await _cancel_session_task(
+            run_id,
+            control.query,
+            task_manager,
+            started=started,
+            workspace=workspace,
+            session_id=session_id,
+            text=raw,
+        )
+    task, err = await _resolve_session_task(
+        raw, control.query, task_manager, workspace=workspace, session_id=session_id
+    )
+    if task is None:
+        return _finish(
+            run_id, control.intent, "tasks", err, started=started, workspace=workspace
+        )
+    href = _href(workspace, "tasks/detail", f"id={task.id}")
+    if control.intent == "task_status":
+        logger.info(
+            "super_ai task status run_id=%s task_id=%s status=%s",
+            run_id,
+            task.id,
+            task.status,
+        )
+        return _finish(
+            run_id,
+            "task_status",
+            "tasks",
+            _task_status_reply(task),
+            href=href,
+            task_id=task.id,
+            task_status=task.status,
+            started=started,
+            workspace=workspace,
+        )
+    if control.intent == "retry_task":
+        if task.status not in {"failed", "cancelled", "timeout"}:
+            return _finish(
+                run_id,
+                "retry_task",
+                "tasks",
+                f"任务「{_clip(task.prompt)}」当前{_STATUS.get(task.status, task.status)}，还不能重试。",
+                href=href,
+                task_id=task.id,
+                task_status=task.status,
+                started=started,
+                workspace=workspace,
+            )
+        retried = await task_manager.retry_task(task.id)
+        logger.info(
+            "super_ai retry task run_id=%s from=%s to=%s",
+            run_id,
+            task.id,
+            retried.id,
+        )
+        label = _STATUS.get(retried.status, retried.status)
+        return _finish(
+            run_id,
+            "retry_task",
+            "tasks",
+            f"已重试任务「{_clip(retried.prompt)}」，当前{label}。",
+            href=_href(workspace, "tasks/detail", f"id={retried.id}"),
+            task_id=retried.id,
+            task_status=retried.status,
+            dispatch=True,
+            started=started,
+            workspace=workspace,
+        )
+    roster = await list_roster(registry, workspace)
+    target = _named_agent(raw, roster)
+    if target is None:
+        labels = "、".join(_role_labels(roster)[:6]) or "已绑定的智能体"
+        return _finish(
+            run_id,
+            "reassign_task",
+            "tasks",
+            f"要改派给谁？可以说：改派给{labels}。",
+            href=href,
+            task_id=task.id,
+            task_status=task.status,
+            started=started,
+            workspace=workspace,
+        )
+    if task.status in {"queued", "running"}:
+        await task_manager.cancel_task(task.id)
+    pending = SuperAiPending(
+        action="create_task" if target.get("local") else "call_peer",
+        prompt=task.prompt,
+        agent_id=str(target.get("agent_id") or ""),
+        agent_name=str(target.get("name") or target.get("agent_id") or ""),
+        runtime=target.get("runtime") if target.get("runtime") in ("openclaw", "hermes") else "openclaw",
+        node_id=str(target.get("node_id") or ""),
+    )
+    if target.get("local"):
+        result = await _commit_create(
+            run_id,
+            pending,
+            workspace,
+            task_manager,
+            started=started,
+            workspace=workspace,
+            origin=origin,
+            session_id=session_id,
+        )
+    else:
+        result = await _commit_peer(
+            run_id,
+            pending,
+            workspace,
+            task_manager,
+            started=started,
+            workspace=workspace,
+            origin=origin,
+        )
+    result.intent = "reassign_task"
+    result.dispatch = True
+    result.reply = (
+        f"已把任务「{_clip(task.prompt)}」改派给「{pending.agent_name}」，"
+        f"当前{_STATUS.get(result.task_status, result.task_status or '排队')}。"
+    )
+    logger.info(
+        "super_ai reassign run_id=%s from=%s to=%s task_id=%s",
+        run_id,
+        task.id,
+        pending.agent_id,
+        result.task_id or "-",
+    )
+    return result
+
+
 async def _route_turn(
     text: str,
     *,
@@ -445,6 +755,72 @@ async def _route_turn(
             workspace=slug,
         )
 
+    if pending is None and (session_id or "").strip():
+        from app.core import super_ai_session as sessions
+
+        saved = await sessions.load_pending(session_id)
+        if saved:
+            try:
+                pending = SuperAiPending(**saved)
+            except Exception:
+                logger.info("super_ai pending restore skipped session=%s", session_id[:12])
+                pending = None
+
+    skip_control = bool(pending) and raw in (_CONFIRM + _CANCEL)
+    control = None if skip_control else parse_task_control(raw)
+    if control is not None:
+        try:
+            return await _handle_task_control(
+                run_id,
+                raw,
+                control,
+                registry,
+                task_manager,
+                started=started,
+                workspace=slug,
+                session_id=session_id,
+                origin=origin,
+            )
+        except Exception:
+            logger.exception("super_ai task control failed run_id=%s intent=%s", run_id, control.intent)
+            return _finish(
+                run_id,
+                control.intent,
+                "tasks",
+                "这项任务操作暂时不可用，稍后再试。",
+                started=started,
+                workspace=slug,
+            )
+
+    if not skip_control:
+        from app.core.super_ai_console import WRITE_ACTIONS, handle_console, parse_console
+
+        console = parse_console(raw)
+        if console is not None:
+            try:
+                result = await handle_console(
+                    run_id,
+                    console,
+                    registry=registry,
+                    monitor=monitor,
+                    started=started,
+                    workspace=slug,
+                    finish=_finish,
+                    href=_href,
+                )
+                await _store_pending(session_id, result.pending)
+                return result
+            except Exception:
+                logger.exception("super_ai console failed run_id=%s intent=%s", run_id, console.get("intent"))
+                return _finish(
+                    run_id,
+                    str(console.get("intent") or "clarify"),
+                    "",
+                    "这项配置暂时不可用，稍后再试。",
+                    started=started,
+                    workspace=slug,
+                )
+
     owner = await work_ctrl.resolve_followup(
         session_id=session_id,
         conversation_id=session_id,
@@ -470,8 +846,13 @@ async def _route_turn(
                 client_id or "-",
                 suggestion.reason,
             )
-            return await _stop_active_work(
-                task_manager, workspace=slug, run_id=run_id, started=started
+            return await _cancel_session_task(
+                run_id,
+                "",
+                task_manager,
+                started=started,
+                workspace=slug,
+                session_id=session_id,
             )
         elif suggestion.action in {"revise", "attach"} and (suggestion.work_item_id or (owner and owner.work_item_id)):
             wid = suggestion.work_item_id or (owner.work_item_id if owner else "")
@@ -549,8 +930,12 @@ async def _route_turn(
         if parsed.intent == "help":
             return _finish(run_id, "help", "", _HELP_REPLY, started=started, workspace=slug)
         if parsed.intent == "cancel":
+            await _store_pending(session_id, None)
+            reply = "已取消，没有改动。"
+            if pending and pending.action in {"create_task", "call_peer"}:
+                reply = "已取消，没有创建任务。"
             return _finish(
-                run_id, "cancel", "", "已取消，没有创建任务。", started=started, workspace=slug
+                run_id, "cancel", "", reply, started=started, workspace=slug
             )
         if parsed.intent == "clarify":
             if parsed.query:
@@ -591,6 +976,22 @@ async def _route_turn(
                 subject_id=subject_id,
             )
         if parsed.intent == "confirm_create" and pending:
+            from app.core.super_ai_console import WRITE_ACTIONS, commit_console
+
+            if pending.action in WRITE_ACTIONS:
+                result = await commit_console(
+                    run_id,
+                    pending,
+                    registry=registry,
+                    monitor=monitor,
+                    started=started,
+                    workspace=slug,
+                    finish=_finish,
+                    href=_href,
+                )
+                await _store_pending(session_id, None)
+                return result
+            await _store_pending(session_id, None)
             if pending.action == "call_peer":
                 return await _commit_peer(
                     run_id, pending, slug, task_manager, started=started, workspace=slug
@@ -653,7 +1054,10 @@ async def _route_turn(
         return _finish(run_id, "unknown", "", _UNKNOWN, started=started, workspace=slug)
 
 
-_UNKNOWN = "我没对上可调用的服务。可以问进行中的任务、技能、知识库、最近产出，或系统是否正常。"
+_UNKNOWN = (
+    "我没对上可调用的服务。可以问进行中的任务、技能、知识库、最近产出、系统是否正常，"
+    "也可以说智能体配置、绑定设备、写入知识库或当前设置。"
+)
 
 
 def _role_labels(roster: list[dict]) -> list[str]:

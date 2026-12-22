@@ -244,12 +244,25 @@ class CreateAutopilotRequest(BaseModel):
 class SuperAiPending(BaseModel):
     """写操作确认单。前端原样带回，确认后才执行。"""
 
-    action: Literal["create_task", "call_peer"]
+    action: Literal[
+        "create_task",
+        "call_peer",
+        "ant_rule",
+        "ant_policy",
+        "fleet_bind",
+        "fleet_unbind",
+        "fleet_remove",
+        "knowledge_write",
+        "settings_roots",
+        "settings_alert",
+        "settings_provider",
+    ]
     prompt: str
-    agent_id: str
+    agent_id: str = ""
     agent_name: str = ""
     runtime: Literal["openclaw", "hermes"] = "openclaw"
     node_id: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class SuperAiTurnRequest(BaseModel):
