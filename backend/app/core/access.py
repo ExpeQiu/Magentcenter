@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 import logging
 import re
 from dataclasses import dataclass
@@ -56,6 +57,10 @@ _NODE_RULES = (
     ("DELETE", re.compile(r"^/api/knowledge/entries/.+$")),
     ("GET", re.compile(r"^/api/knowledge/inject-preview$")),
     ("POST", re.compile(r"^/api/knowledge/sync$")),
+)
+_HARDWARE_RULES = (
+    ("POST", re.compile(r"^/api/v2/hardware/commands/claim$")),
+    ("POST", re.compile(r"^/api/v2/hardware/commands/[^/]+/(start|report)$")),
 )
 _DEVICE_RULES = (
     ("POST", re.compile(r"^/api/super-ai/device/turn$")),
@@ -153,7 +158,7 @@ async def resolve_token(node_token: str, device_token: str) -> Principal:
             logger.debug("access node fleet node_id=%s", rec.id)
             return Principal(kind="node", node_id=rec.id, role="edge")
         row = await _credential(node_token)
-        if row is not None and not row.revoked and row.role in {"full", "edge", "center"}:
+        if row is not None and not row.revoked and row.role in {"full", "edge", "center", "hardware"}:
             logger.debug("access node v2 node_id=%s role=%s", row.node_id, row.role)
             return Principal(kind="node", node_id=row.node_id, role=row.role)
         if row is not None and not row.revoked and row.role == "conversation":
@@ -182,7 +187,8 @@ async def resolve_token(node_token: str, device_token: str) -> Principal:
 
 def path_allowed(principal: Principal, method: str, path: str) -> bool:
     if principal.kind == "node":
-        return _matches(_NODE_RULES, method, path)
+        rules = _HARDWARE_RULES if principal.role == "hardware" else _NODE_RULES
+        return _matches(rules, method, path)
     if principal.kind == "device":
         return _matches(_DEVICE_RULES, method, path)
     if principal.kind == "client":
@@ -207,10 +213,22 @@ async def resolve_client_token(client_token: str) -> Principal:
     )
 
 
+def operator(request: Request, settings) -> Principal | None:
+    header = request.headers.get("x-agentcenter-session") or ""
+    cookie = request.cookies.get("ac_session") or ""
+    if session_matches(header) or session_matches(cookie):
+        return Principal(kind="session")
+    admin = (settings.admin_token or "").strip()
+    supplied = request.headers.get("x-admin-token") or ""
+    if admin and secrets.compare_digest(supplied.encode(), admin.encode()):
+        return Principal(kind="admin")
+    return None
+
+
 async def enforce(request: Request, settings) -> JSONResponse | None:
-    if not settings.local_auth_enabled:
-        return None
     path = request.url.path
+    if not settings.local_auth_enabled and not path.startswith("/api/v2/hardware/"):
+        return None
     if request.method == "OPTIONS" or session_public(path):
         return None
     node_token = request.headers.get("x-node-token") or ""
@@ -245,14 +263,9 @@ async def enforce(request: Request, settings) -> JSONResponse | None:
                 raise AuthError(403, "credential cannot call this endpoint")
             request.state.principal = principal
             return None
-        presented_header = request.headers.get("x-agentcenter-session") or ""
-        presented_cookie = request.cookies.get("ac_session") or ""
-        if session_matches(presented_header) or session_matches(presented_cookie):
-            request.state.principal = Principal(kind="session")
-            return None
-        admin = (settings.admin_token or "").strip()
-        if admin and request.headers.get("x-admin-token") == admin:
-            request.state.principal = Principal(kind="admin")
+        principal = operator(request, settings)
+        if principal is not None:
+            request.state.principal = principal
             return None
         raise AuthError(401, "local session required")
     except AuthError as exc:

@@ -698,11 +698,20 @@ class HardwareCommandRecord(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
+    policy_version: Mapped[int] = mapped_column(Integer, default=0)
+    actor: Mapped[str] = mapped_column(String(32), default="")
+    target_credential: Mapped[str] = mapped_column(String(64), default="")
+    result_json: Mapped[str] = mapped_column(Text, default="")
+
 
 _engine = None
 _session_factory = None
 
 _MIGRATIONS: list[tuple[str, str, str]] = [
+    ("hardware_commands", "policy_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("hardware_commands", "actor", "VARCHAR(32) NOT NULL DEFAULT ''"),
+    ("hardware_commands", "target_credential", "VARCHAR(64) NOT NULL DEFAULT ''"),
+    ("hardware_commands", "result_json", "TEXT NOT NULL DEFAULT ''"),
     ("tasks", "project_id", "VARCHAR(64) DEFAULT ''"),
     ("tasks", "workspace_id", "VARCHAR(64) DEFAULT ''"),
     ("tasks", "start_date", "VARCHAR(16) DEFAULT ''"),

@@ -39,22 +39,35 @@ def _path() -> Path:
     return data_dir() / "superagent_policy.json"
 
 
-def load_policy() -> PolicyState:
+def load_policy(*, strict: bool = False) -> PolicyState:
     path = _path()
-    if not path.is_file():
-        return PolicyState()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return PolicyState()
     except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise
         logger.warning("policy load failed err=%s", exc)
         return PolicyState()
+    if strict:
+        if not isinstance(raw, dict) or raw.get("mode") not in ("off", "observe", "auto"):
+            raise ValueError("invalid policy mode")
+        version = raw.get("version")
+        if type(version) is not int or version < 1:
+            raise ValueError("invalid policy version")
+        for field in ("allowed_sources", "allowed_actors"):
+            values = raw.get(field)
+            if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+                raise ValueError("invalid policy allowlist")
     mode = str(raw.get("mode") or "observe")
     if mode not in ("off", "observe", "auto"):
         mode = "observe"
+    sources = raw.get("allowed_sources")
     return PolicyState(
         version=max(1, int(raw.get("version") or 1)),
         mode=mode,  # type: ignore[arg-type]
-        allowed_sources=list(raw.get("allowed_sources") or PolicyState().allowed_sources),
+        allowed_sources=list(sources) if sources is not None else PolicyState().allowed_sources,
         allowed_actors=list(raw.get("allowed_actors") or []),
     )
 

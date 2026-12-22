@@ -10,8 +10,10 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.core.access import Principal, operator
+from app.core import hardware_commands as hardware
 from app.core.autonomy_state import PROTOCOL_VERSION, ProtocolError, accept_protocol
 from app.core.capabilities import catalog_for_profile
 from app.core.confirmations import ConfirmationError, attach_task, confirm as confirm_record
@@ -76,6 +78,11 @@ def openapi_document() -> dict:
         "/api/v2/executions/{id}/lease",
         "/api/v2/executions/{id}/delivery-ack",
         "/api/v2/hardware/commands",
+        "/api/v2/hardware/commands/claim",
+        "/api/v2/hardware/commands/{id}/start",
+        "/api/v2/hardware/commands/{id}/report",
+        "/api/v2/hardware/commands/{id}/cancel",
+        "/api/v2/hardware/devices/{id}/revoke",
         "/api/v2/channels/interrupt",
     ]
     all_paths = paths + [p for p in more if p not in paths]
@@ -97,6 +104,7 @@ def openapi_document() -> dict:
             "/api/v2/superagent/policy": {"get": {"summary": "policy"}, "put": {"summary": "policy"}},
             "/api/v2/superagent/overview": {"get": {"summary": "overview"}},
             "/api/v2/metrics": {"get": {"summary": "metrics"}},
+            "/api/v2/hardware/commands/{id}": {"get": {"summary": "hardware command status"}},
         },
         "x-protocol-version": PROTOCOL_VERSION,
         "x-features": {
@@ -202,7 +210,7 @@ def _check_protocol(version: int) -> None:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-async def _node_from_token(token: str) -> NodeCredentialRecord:
+async def _node_from_token(token: str, *, hardware_only: bool = False) -> NodeCredentialRecord:
     if not token:
         raise HTTPException(status_code=401, detail="node token required")
     factory = get_session_factory()
@@ -214,6 +222,8 @@ async def _node_from_token(token: str) -> NodeCredentialRecord:
         ).scalar_one_or_none()
     if row is None or row.revoked:
         raise HTTPException(status_code=401, detail="node credential revoked or unknown")
+    if (row.role == "hardware") != hardware_only:
+        raise HTTPException(status_code=403, detail="credential cannot call this endpoint")
     return row
 
 
@@ -228,8 +238,11 @@ async def metrics() -> dict:
 
 
 @router.post("/enrollments", status_code=201)
-async def create_enrollment(req: EnrollmentRequest) -> dict:
-    role = req.role if req.role in {"full", "edge", "conversation", "center"} else "edge"
+async def create_enrollment(req: EnrollmentRequest, request: Request = None) -> dict:
+    role = req.role if req.role in {"full", "edge", "conversation", "center", "hardware"} else "edge"
+    if role == "hardware":
+        _require_hardware_operator(request)
+    uses = 1 if role == "hardware" else max(1, min(req.uses, 3))
     raw = secrets.token_urlsafe(24)
     factory = get_session_factory()
     async with factory() as session:
@@ -238,7 +251,7 @@ async def create_enrollment(req: EnrollmentRequest) -> dict:
                 id=str(uuid.uuid4()),
                 token_hash=_hash(raw),
                 role=role,
-                uses_left=max(1, min(req.uses, 3)),
+                uses_left=uses,
                 expires_at=datetime.utcnow() + timedelta(seconds=max(30, min(req.ttl_seconds, 3600))),
             )
         )
@@ -266,15 +279,23 @@ async def enroll_node(req: NodeEnrollRequest) -> dict:
         node_id = (req.node_id or str(uuid.uuid4())).strip()
         raw = secrets.token_urlsafe(32)
         existing = await session.get(NodeCredentialRecord, node_id)
+        if voucher.role == "hardware" and not 1 <= len(node_id) <= 64:
+            raise HTTPException(status_code=400, detail="invalid hardware device ID")
+        if existing and (existing.role == "hardware" or voucher.role == "hardware"):
+            raise HTTPException(status_code=409, detail="hardware device ID already registered")
+        used = await session.execute(
+            update(EnrollmentVoucherRecord)
+            .where(EnrollmentVoucherRecord.id == voucher.id, EnrollmentVoucherRecord.uses_left > 0)
+            .values(uses_left=EnrollmentVoucherRecord.uses_left - 1)
+        )
+        if not used.rowcount:
+            raise HTTPException(status_code=401, detail="voucher invalid")
         if existing:
             existing.token_hash = _hash(raw)
             existing.role = voucher.role
             existing.revoked = 0
         else:
-            session.add(
-                NodeCredentialRecord(node_id=node_id, token_hash=_hash(raw), role=voucher.role)
-            )
-        voucher.uses_left -= 1
+            session.add(NodeCredentialRecord(node_id=node_id, token_hash=_hash(raw), role=voucher.role))
         await session.commit()
         role = voucher.role
     logger.info("node enrolled node_id=%s role=%s", node_id, role)
@@ -615,6 +636,15 @@ class HardwareEnqueue(BaseModel):
     protocol_version: int = 2
 
 
+class HardwareProtocol(BaseModel):
+    protocol_version: int = 2
+
+
+class HardwareReport(HardwareProtocol):
+    outcome: str
+    observation: dict = Field(default_factory=dict)
+
+
 class InterruptRequest(BaseModel):
     device_id: str = ""
     channel: str = "voice"
@@ -787,20 +817,79 @@ async def execution_delivery_ack(
     return {"execution_id": execution_id, "delivery_ack": req.ack}
 
 
-@router.post("/hardware/commands")
-async def hardware_enqueue(req: HardwareEnqueue) -> dict:
-    _check_protocol(req.protocol_version)
-    from app.core.hardware_commands import HardwareCommandError, enqueue
+def _require_hardware_operator(request: Request | None) -> Principal:
+    principal = operator(request, request.app.state.settings) if request is not None else None
+    if principal is None:
+        raise HTTPException(status_code=401, detail="operator credential required")
+    return principal
 
+
+@router.post("/hardware/commands")
+async def hardware_enqueue(req: HardwareEnqueue, request: Request) -> dict:
+    _check_protocol(req.protocol_version)
+    principal = _require_hardware_operator(request)
     try:
-        return await enqueue(
-            req.device_id,
-            req.command,
-            payload=req.payload,
-            idempotency_key=req.idempotency_key,
-            ttl_seconds=req.ttl_seconds,
+        return await hardware.enqueue(
+            req.device_id, req.command, actor=principal.kind, payload=req.payload,
+            idempotency_key=req.idempotency_key, ttl_seconds=req.ttl_seconds,
         )
-    except HardwareCommandError as exc:
+    except hardware.HardwareCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/hardware/commands/{command_id}")
+async def hardware_status(command_id: str, request: Request) -> dict:
+    _require_hardware_operator(request)
+    try:
+        return await hardware.get_status(command_id)
+    except hardware.HardwareCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/hardware/commands/{command_id}/cancel")
+async def hardware_cancel(command_id: str, req: HardwareProtocol, request: Request) -> dict:
+    _check_protocol(req.protocol_version)
+    _require_hardware_operator(request)
+    try:
+        return await hardware.cancel(command_id)
+    except hardware.HardwareCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/hardware/devices/{device_id}/revoke")
+async def hardware_revoke(device_id: str, req: HardwareProtocol, request: Request) -> dict:
+    _check_protocol(req.protocol_version)
+    _require_hardware_operator(request)
+    try:
+        return await hardware.revoke_device(device_id)
+    except hardware.HardwareCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/hardware/commands/claim")
+async def hardware_claim(req: HardwareProtocol, x_node_token: str = Header(default="")) -> dict | None:
+    _check_protocol(req.protocol_version)
+    device = await _node_from_token(x_node_token, hardware_only=True)
+    return await hardware.claim_next(device)
+
+
+@router.post("/hardware/commands/{command_id}/start")
+async def hardware_start(command_id: str, req: HardwareProtocol, x_node_token: str = Header(default="")) -> dict:
+    _check_protocol(req.protocol_version)
+    device = await _node_from_token(x_node_token, hardware_only=True)
+    try:
+        return await hardware.authorize_start(command_id, device)
+    except hardware.HardwareCommandError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/hardware/commands/{command_id}/report")
+async def hardware_report(command_id: str, req: HardwareReport, x_node_token: str = Header(default="")) -> dict:
+    _check_protocol(req.protocol_version)
+    device = await _node_from_token(x_node_token, hardware_only=True)
+    try:
+        return await hardware.report(command_id, device, req.outcome, req.observation)
+    except hardware.HardwareCommandError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 

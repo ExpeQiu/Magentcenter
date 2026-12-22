@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 import pytest
 
 from app.core.execution import ClaimError, bump_generation, open_local, reject_stale_write, set_delivery_ack
-from app.core.hardware_commands import enqueue, claim_next
 from app.core.work_items import (
     accept_work_item,
     append_message,
@@ -71,29 +70,6 @@ def test_lease_fencing(db):
             await session.commit()
         with pytest.raises(ClaimError):
             await set_delivery_ack(eid, "applied", generation=gen)
-
-    asyncio.run(scenario())
-
-
-def test_hardware_expiry_and_estop(db):
-    async def scenario():
-        await create_tables()
-        estop = await enqueue("esp1", "emergency_stop")
-        assert estop["status"] == "applied"
-        queued = await enqueue("esp1", "blink", ttl_seconds=1, idempotency_key="b1")
-        assert queued["status"] == "queued"
-        again = await enqueue("esp1", "blink", ttl_seconds=1, idempotency_key="b1")
-        assert again["id"] == queued["id"]
-        # 过期
-        factory = get_session_factory()
-        from app.models.db import HardwareCommandRecord
-
-        async with factory() as session:
-            row = await session.get(HardwareCommandRecord, queued["id"])
-            row.expires_at = datetime.utcnow() - timedelta(seconds=5)
-            await session.commit()
-        nxt = await claim_next("esp1")
-        assert nxt is None
 
     asyncio.run(scenario())
 

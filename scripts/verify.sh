@@ -213,6 +213,7 @@ else
 fi
 check "单测 channel 共存" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-coexist AI_MOCK_MODE=true $PY -m pytest tests/test_channel_coexist.py -q --tb=line"
 check "单测 workitem/lease" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-wi AI_MOCK_MODE=true $PY -m pytest tests/test_work_items_and_lease.py -q --tb=line"
+check "单测硬件指令与回读" "cd '$ROOT/backend' && AI_MOCK_MODE=true $PY -m pytest tests/test_hardware_commands.py -q --tb=line"
 check "单测 outbox peer" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-outbox AI_MOCK_MODE=true $PY -m pytest tests/test_outbox_peer.py -q --tb=line"
 check "单测 autonomy" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-autonomy AI_MOCK_MODE=true $PY -m pytest tests/test_autonomy.py -q --tb=line"
 check "单测 claim-next" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-claim AI_MOCK_MODE=true $PY -m pytest tests/test_claim_next.py -q --tb=line"
