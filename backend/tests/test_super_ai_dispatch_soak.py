@@ -223,7 +223,7 @@ def _start(world: World, node: Node, task_id: str) -> tuple[str, int]:
 
 def _dispatch(world: World, text: str, session_id: str, node_id: str = "desk-a") -> tuple[dict, dict]:
     body = world.turn(text, session_id, node_id)
-    assert body["dispatch"] is True
+    assert body["dispatch"] is True, body
     assert body["task_id"]
     task = world.task(body["task_id"])
     assert task["status"] == "queued"
@@ -243,6 +243,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
     monkeypatch.setenv("LOCAL_EXECUTOR_SCAN", "off")
     monkeypatch.setenv("CLOUD_CONNECTOR", "off")
+    monkeypatch.setenv("FLEET_CLOUD_URL", "")
     monkeypatch.setenv("KNOWLEDGE_INJECT_ENABLED", "false")
     monkeypatch.setenv("SKILL_MINE_ENABLED", "false")
     get_settings.cache_clear()
@@ -298,6 +299,7 @@ def world(tmp_path, monkeypatch):
                     "name": name,
                     "agents": [AGENT],
                     "mode": "plugin",
+                    "platform": "darwin",
                 },
             )
             assert enrolled.status_code == 200, enrolled.text
@@ -529,7 +531,7 @@ def test_cancel_after_receive_is_not_reclaimed_or_escalated(world: World):
     assert _pump()[0] == 0
 
 
-def test_reply_that_claims_handoff_still_dispatches(world: World):
+def test_reply_text_cannot_authorize_dispatch(world: World):
     from app.core import super_ai_llm as llm
 
     text = "用桌面甲让调研员再整理一份纪要"
@@ -544,11 +546,8 @@ def test_reply_that_claims_handoff_still_dispatches(world: World):
         llm.inject_mock(None)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body.get("dispatch") is True, body
-    task = world.task(body["task_id"])
-    assert task["agent_id"] == "researcher"
-    assert task["node_id"] == "desk-a"
-    assert task["status"] == "queued"
+    assert not body.get("dispatch")
+    assert not body.get("task_id")
 
 
 def test_task_stays_queued_until_node_returns(world: World):
@@ -561,3 +560,34 @@ def test_task_stays_queued_until_node_returns(world: World):
     claimed = world.claim(node)
     assert claimed["accepted"] is True
     assert claimed["task_id"] == task["id"]
+
+
+def test_turn_replay_survives_missing_chain(world: World, monkeypatch):
+    from app.core import super_ai_llm as llm
+
+    async def missing_chain(**kwargs):
+        return None
+
+    monkeypatch.setattr("app.core.chain.append_chain", missing_chain)
+    text = "用桌面甲让调研员整理本周纪要"
+    payload = dict(text=text, workspace_slug="cyber", session_id="retry-turn", request_id="one")
+    llm.inject_mock(dict(action="dispatch", node_id="desk-a", runtime="openclaw",
+                         agent_id="researcher", prompt=text))
+    try:
+        def post(**changes):
+            return world.client.post("/api/super-ai/turn", headers=world.session, json={**payload, **changes})
+
+        first = post().json()
+        assert first["task_id"]
+        assert post().json() == first
+        assert post(text="不同内容").status_code == 409
+        assert post(request_id="two").json()["task_id"] != first["task_id"]
+        from app.models.db import SuperAiFollowupRecord
+
+        async def check():
+            async with get_session_factory()() as session:
+                receipt = await session.get(SuperAiFollowupRecord, first["run_id"])
+                assert receipt.task_id == first["task_id"]
+        _run(check())
+    finally:
+        llm.inject_mock(None)

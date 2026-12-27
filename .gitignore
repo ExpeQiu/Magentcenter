@@ -23,3 +23,6 @@ __pycache__/
 
 # macOS resource fork files
 ._*
+
+# Local MCP delivery spool
+scripts/.mcp-results/

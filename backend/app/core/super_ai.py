@@ -156,6 +156,7 @@ def knowledge_facts(hit) -> str:
 _HELP_REPLY = (
     "我可以查进行中的任务、帮你建任务、查知识库、看技能和最近产出，"
     "也可以看系统与设备是否在线。分配任务会直接交给已绑定的智能体。"
+    "跨专业分析可以自动分工。需要多个视角时，可以说「联合评审：问题」，或「请调研员和审计员分别评估：问题」。"
     "派出之后，可以问这条任务的进度，也可以取消、重试或改派给其他智能体。"
     "智能体配置、多端绑定、知识库写入和设置，我会先说明改动，等你确认后再写入。"
 )
@@ -256,6 +257,11 @@ def parse_turn(
     return Parsed("unknown", "")
 
 
+_REVIEW_CANCEL = {"取消评审", "取消联合评审", "停止评审", "停止会诊", "取消会诊", "停止联合评审"}
+_REVIEW_STATUS = {"评审进度", "会诊进度", "评审结果", "会诊结果", "专家回复了吗", "评审好了吗",
+                  "联合评审进度", "联合评审结果", "专家会诊进度", "专家会诊结果"}
+
+
 def parse_task_control(text: str) -> Parsed | None:
     """任务闭环管控：查进度、取消、重试、改派。认不出则返回 None。"""
     raw = (text or "").strip()
@@ -271,8 +277,10 @@ def parse_task_control(text: str) -> Parsed | None:
         return Parsed("reassign_task", "tasks", query=task_id)
     if any(k in raw for k in _RETRY):
         return Parsed("retry_task", "tasks", query=task_id)
-    if raw in {"停止", "取消"} or any(k in raw for k in _CANCEL_ONE):
+    if raw in {"停止", "取消"} or raw.rstrip("？?。") in _REVIEW_CANCEL or any(k in raw for k in _CANCEL_ONE):
         return Parsed("cancel_task", "tasks", query=task_id)
+    if raw.rstrip("？?。") in _REVIEW_STATUS:
+        return Parsed("task_status", "tasks", query=task_id)
     asked = any(k in raw for k in _STATUS_ASK) or any(k in raw for k in _THIS_TASK)
     if task_id and (asked or "任务" in raw):
         return Parsed("task_status", "tasks", query=task_id)
@@ -315,7 +323,7 @@ def _finish(
         pending=pending,
         task_id=task_id,
         task_status=task_status,
-        dispatch=dispatch,
+        dispatch=dispatch and bool(task_id),
     )
 
 
@@ -329,7 +337,13 @@ async def _pick_agent(registry):
     return agents[0]
 
 
-async def handle_turn(
+async def handle_turn(text: str, *, request_id: str = "", **kwargs) -> SuperAiTurnResponse:
+    from app.core.turn_receipts import run_turn
+
+    return await run_turn(_handle_turn, text, request_id, kwargs)
+
+
+async def _handle_turn(
     text: str,
     *,
     workspace_slug: str,
@@ -369,7 +383,12 @@ async def handle_turn(
         except Exception:
             logger.exception("super_ai trigger record failed channel=%s", channel)
 
-    result = await _route_turn(
+    from app.domain.superagent.host import run_super_ai
+    from app.CMharness.cmharness.kernel import Trace
+
+    trace = Trace()
+    result = await run_super_ai(
+        trace,
         text,
         workspace_slug=workspace_slug,
         pending=pending,
@@ -410,8 +429,9 @@ async def handle_turn(
                 "reply": result.reply,
                 "origin": origin,
                 "dispatch": result.dispatch,
+                "kernel": "CMharness", "steps": trace.tools,
             },
-            follow_task=bool(result.task_id),
+            follow_task=bool(result.task_id and result.dispatch),
         )
     except Exception:
         logger.exception("super_ai turn record failed channel=%s", channel or "-")
@@ -473,6 +493,10 @@ async def _resolve_session_task(
         task = await task_manager.get_task(wanted)
         if task is None:
             return None, f"没有找到任务 {wanted}。"
+        if getattr(task, "workspace_id", ""):
+            wid = await workspace_service.resolve_workspace_id(workspace)
+            if task.workspace_id not in {workspace, wid}:
+                return None, "当前工作区没有这条任务。"
         return task, ""
     try:
         items, _total = await task_manager.list_tasks(
@@ -589,6 +613,23 @@ async def _handle_task_control(
             run_id, control.intent, "tasks", err, started=started, workspace=workspace
         )
     href = _href(workspace, "tasks/detail", f"id={task.id}")
+    if getattr(task, "lifecycle_status", "") == "consultation":
+        from app.domain.superagent.harness import progress
+
+        if control.intent != "task_status":
+            reply = "如需更换专家或再评一次，请用「联合评审」发起新一轮。"
+        elif task.status == "running":
+            reply = "联合评审进度：" + await progress(task.id)
+        elif task.status == "completed" and "结果" in raw:
+            reply = task.output or "联合评审已完成，可在任务详情中查看完整报告。"
+        elif task.status == "completed":
+            reply = "联合评审已完成，可在任务详情中查看完整报告。"
+        else:
+            reply = _task_status_reply(task)
+        return _finish(
+            run_id, control.intent, "tasks", reply, href=href,
+            task_id=task.id, task_status=task.status, started=started, workspace=workspace,
+        )
     if control.intent == "task_status":
         logger.info(
             "super_ai task status run_id=%s task_id=%s status=%s",
@@ -656,7 +697,13 @@ async def _handle_task_control(
             workspace=workspace,
         )
     if task.status in {"queued", "running"}:
-        await task_manager.cancel_task(task.id)
+        stopped = await task_manager.cancel_task(task.id)
+        if not stopped or stopped.status != "cancelled":
+            return _finish(
+                run_id, "reassign_task", "tasks", "原任务尚未确认取消，暂未改派。",
+                href=href, task_id=task.id, task_status=getattr(stopped, "status", task.status),
+                started=started, workspace=workspace,
+            )
     pending = SuperAiPending(
         action="create_task" if target.get("local") else "call_peer",
         prompt=task.prompt,
@@ -686,8 +733,11 @@ async def _handle_task_control(
             workspace=workspace,
             origin=origin,
         )
+    if not result.task_id:
+        result.dispatch = False
+        return result
     result.intent = "reassign_task"
-    result.dispatch = True
+    result.dispatch = bool(result.task_id)
     result.reply = (
         f"已把任务「{_clip(task.prompt)}」改派给「{pending.agent_name}」，"
         f"当前{_STATUS.get(result.task_status, result.task_status or '排队')}。"
@@ -702,7 +752,7 @@ async def _handle_task_control(
     return result
 
 
-async def _route_turn(
+async def _route_service(
     text: str,
     *,
     workspace_slug: str,
@@ -717,9 +767,12 @@ async def _route_turn(
     channel: str = "web",
     origin: str = "super_ai",
     client_id: str = "",
-) -> SuperAiTurnResponse:
+) -> SuperAiTurnResponse | None:
     started = time.perf_counter()
-    run_id = uuid.uuid4().hex[:12]
+    from app.core.turn_receipts import current
+
+    turn = current.get()
+    run_id = turn.run_id if turn else uuid.uuid4().hex[:12]
     slug = _slug(workspace_slug)
     raw = (text or "").strip()
     if not raw:
@@ -739,7 +792,8 @@ async def _route_turn(
         addressed=True,
         policy=pol,
     )
-    if gate.strength == "deny":
+    logger.info("super_ai gate run_id=%s policy=%s reason=%s", run_id, pol.version, gate.reason)
+    if not policy_svc.allows_dispatch(gate):
         logger.info(
             "super_ai gate deny run_id=%s reason=%s source=%s",
             run_id,
@@ -766,10 +820,26 @@ async def _route_turn(
                 logger.info("super_ai pending restore skipped session=%s", session_id[:12])
                 pending = None
 
+    from app.domain.superagent.harness import parse_review
+    from app.CMharness.cmharness.kernel import direct_only
+
+    if parse_review(raw) or direct_only(raw):
+        return None
+
     skip_control = bool(pending) and raw in (_CONFIRM + _CANCEL)
     control = None if skip_control else parse_task_control(raw)
     if control is not None:
         try:
+            if raw.rstrip("？?。") in _REVIEW_CANCEL | _REVIEW_STATUS:
+                from app.domain.superagent.harness import latest_review
+
+                wid = await workspace_service.resolve_workspace_id(slug)
+                control.query = await latest_review(wid or "") if wid or slug == "cyber" else ""
+                if not control.query:
+                    return _finish(
+                        run_id, "clarify", "tasks", "当前会话没有联合评审，请在发起评审的会话中操作。",
+                        started=started, workspace=slug,
+                    )
             return await _handle_task_control(
                 run_id,
                 raw,
@@ -1038,20 +1108,7 @@ async def _route_turn(
             workspace=slug,
         )
 
-    try:
-        return await _ask_model(
-            run_id,
-            raw,
-            registry,
-            task_manager,
-            started=started,
-            workspace=slug,
-            session_id=session_id,
-            subject_id=subject_id,
-        )
-    except Exception:
-        logger.exception("super_ai model failed run_id=%s", run_id)
-        return _finish(run_id, "unknown", "", _UNKNOWN, started=started, workspace=slug)
+    return None
 
 
 _UNKNOWN = (
@@ -1125,7 +1182,7 @@ def promises_followup(text: str) -> bool:
 def blocked_dispatch_reply(text: str) -> str:
     """拦住派发时，不把「已交给」或「稍等」当成已经去办。"""
     reply = (text or "").strip()
-    if not reply or "已交给" in reply or promises_followup(reply):
+    if not reply or _claims_handoff(reply) or promises_followup(reply):
         return "这个问题我直接回答，不派给其他智能体。"
     return reply
 
@@ -1221,7 +1278,8 @@ async def list_roster(registry, workspace_slug: str) -> list[dict]:
 
         entries = await ant_service.filter_roster(entries, nodes)
     except Exception:
-        logger.exception("super_ai ant filter skipped workspace=%s", slug)
+        logger.exception("super_ai ant filter failed workspace=%s", slug)
+        return []
     logger.info("super_ai roster count=%d workspace=%s", len(entries), slug)
     return entries
 
@@ -1264,7 +1322,9 @@ async def _ask_model(
 
     # 闲聊由超级AI直接回答，不拿职责短名单挡模型。
     # 模型仍要看到真实名册，避免把已注册角色说成空名单。
-    chat_only = not needs_agent(raw, roster)
+    from app.CMharness.cmharness.kernel import direct_only
+
+    chat_only = direct_only(raw) or not needs_agent(raw, roster)
     if chat_only:
         shortlist = []
         model_roster = roster
@@ -1296,50 +1356,16 @@ async def _ask_model(
         knowledge=knowledge,
         allow_dispatch=allow_dispatch,
     )
-    if decision is not None and decision.action == "dispatch" and not needs_agent(raw, roster):
-        if promises_followup(decision.text or ""):
-            logger.info("super_ai dispatch allowed run_id=%s reason=promised", run_id)
-        else:
-            reply = blocked_dispatch_reply(decision.text or "")
-            logger.info("super_ai dispatch blocked run_id=%s reason=simple", run_id)
-            return _finish(run_id, "chat", "", reply, started=started, workspace=workspace)
-    if decision is None or decision.action != "dispatch":
-        if decision is None:
-            reply = _UNKNOWN
-            intent = "unknown"
-        else:
-            reply = decision.text or "我在。"
-            intent = "chat"
-            target = (
-                _named_agent(raw, shortlist)
-                if _claims_handoff(reply) and needs_agent(raw, roster)
-                else None
-            )
-            if target is not None:
-                hit = select_equivalent_node(raw, target, shortlist)
-                logger.info(
-                    "super_ai dispatch from claimed handoff run_id=%s agent=%s",
-                    run_id,
-                    hit.get("agent_id") or "-",
-                )
-                record_outcome(
-                    text=raw,
-                    agent_id=str(hit.get("agent_id") or ""),
-                    squad_id=str(hit.get("squad_id") or ""),
-                )
-                return await _dispatch_hit(
-                    run_id,
-                    hit,
-                    raw,
-                    task_manager,
-                    started=started,
-                    workspace=workspace,
-                    origin="super_ai",
-                    session_id=session_id,
-                )
-            if _claims_handoff(reply):
-                reply = "我还没有把它派出去。"
-        return _finish(run_id, intent, "", reply, started=started, workspace=workspace)
+    if decision is None:
+        return _finish(run_id, "unknown", "", _UNKNOWN, started=started, workspace=workspace)
+    if decision.action != "dispatch" or not allow_dispatch:
+        reply = decision.text or "我在。"
+        if decision.action == "dispatch" and not allow_dispatch:
+            reply = "当前名册没有可派发的候选，未创建任务。"
+        if _claims_handoff(reply) or promises_followup(reply) or decision.action == "dispatch":
+            reply = blocked_dispatch_reply(reply)
+        logger.info("super_ai reply only run_id=%s allow_dispatch=%s", run_id, allow_dispatch)
+        return _finish(run_id, "chat", "", reply, started=started, workspace=workspace)
     if not decision.prompt or decision.runtime not in ("openclaw", "hermes"):
         return _finish(
             run_id,
@@ -1481,7 +1507,7 @@ async def _dispatch_hit(
             origin=origin,
         )
     result.intent = "dispatch"
-    result.dispatch = True
+    result.dispatch = bool(result.task_id)
     result.pending = None
     logger.info(
         "super_ai assign run_id=%s node=%s agent=%s task_id=%s local=%s",
@@ -1651,7 +1677,7 @@ async def _dispatch_local(
         session_id=session_id,
     )
     result.intent = "dispatch"
-    result.dispatch = True
+    result.dispatch = bool(result.task_id)
     result.pending = None
     logger.info(
         "super_ai assign run_id=%s node=- agent=%s task_id=%s local=True",
@@ -1726,7 +1752,7 @@ async def _commit_confirmation(
             origin="super_ai",
         )
     if target.get("source") == "model":
-        result.dispatch = True
+        result.dispatch = bool(result.task_id)
     if result.task_id:
         await attach_task(confirmation_id, result.task_id)
     result.confirmation_id = confirmation_id
@@ -1813,9 +1839,12 @@ def extract_result_text(raw: str) -> str:
     inner = data.get("result") if isinstance(data.get("result"), dict) else data
     if not isinstance(inner, dict):
         return text
+    payloads = inner.get("payloads")
+    if not isinstance(payloads, list):
+        return text
     parts = [
         str(item.get("text") or "").strip()
-        for item in inner.get("payloads") or []
+        for item in payloads
         if isinstance(item, dict) and str(item.get("text") or "").strip()
     ]
     return "\n".join(parts).strip() or text

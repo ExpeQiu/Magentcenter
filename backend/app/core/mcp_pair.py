@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import secrets
@@ -212,82 +211,38 @@ async def register_agents(session_id: str, agents: Any, hostname: str = "") -> d
     return {"id": found["id"], "name": found["name"], "agents": cleaned}
 
 
-_claim_lock = asyncio.Lock()
-_FINISH_STATUS = {"completed", "failed", "cancelled", "timeout"}
+async def claim_task(session_id: str, *, fenced_start: bool = False,
+                     start_id: str = "", generation: int | None = None) -> dict[str, Any]:
+    from app.core.execution import claim_next, set_delivery_ack
+
+    node = await require_session(session_id)
+    if start_id:
+        if type(generation) is not int or generation < 1:
+            raise McpPairError(400, "需要有效的执行代次")
+        for ack in ("received", "applied"):
+            await set_delivery_ack(start_id, ack, generation=generation, node_id=node["id"])
+        return {"started": start_id}
+    task = await claim_next(node["id"], transport="mcp", fenced_start=fenced_start)
+    if task:
+        task["id"] = task["task_id"]
+    return {"task": task}
 
 
-async def claim_task(session_id: str) -> dict[str, Any]:
-    """领取这条 MCP 会话自己节点上的一条排队任务。不走 fleet 令牌。"""
-    found = await require_session(session_id)
+async def finish_task(session_id: str, task_id: str, status: str, output: str = "",
+                      error: str = "", execution_id: str = "",
+                      generation: int | None = None) -> dict[str, Any]:
+    from app.core.execution import finish_execution
     from app.models.db import TaskRecord
 
-    async with _claim_lock:
-        factory = get_session_factory()
-        async with factory() as session:
-            task = (
-                await session.execute(
-                    select(TaskRecord)
-                    .where(TaskRecord.node_id == found["id"])
-                    .where(TaskRecord.status == "queued")
-                    .order_by(TaskRecord.created_at)
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if task is None:
-                logger.info("mcp claim empty node=%s", found["id"])
-                return {"task": None}
-            task.status = "running"
-            task.updated_at = _now()
-            await session.commit()
-            payload = {
-                "id": task.id,
-                "agent_id": task.agent_id,
-                "runtime": task.runtime,
-                "prompt": task.prompt or "",
-                "system_prompt": task.system_prompt or "",
-                "session_id": task.session_id or "",
-            }
-    logger.info(
-        "mcp claim task=%s node=%s runtime=%s agent=%s",
-        payload["id"],
-        found["id"],
-        payload["runtime"],
-        payload["agent_id"],
-    )
-    return {"task": payload}
-
-
-async def finish_task(
-    session_id: str,
-    task_id: str,
-    status: str,
-    output: str = "",
-    error: str = "",
-) -> dict[str, Any]:
-    """把这条 MCP 节点上的任务写成终态。结果回收仍读任务表。"""
-    found = await require_session(session_id)
-    if status not in _FINISH_STATUS:
-        raise McpPairError(400, "status must be completed|failed|cancelled|timeout")
-    from app.models.db import TaskRecord
-
-    factory = get_session_factory()
-    async with factory() as session:
-        task = await session.get(TaskRecord, (task_id or "").strip())
-        if task is None or task.node_id != found["id"]:
+    node = await require_session(session_id)
+    async with get_session_factory()() as session:
+        task = await session.get(TaskRecord, task_id)
+        if task is None or task.node_id != node["id"]:
             raise McpPairError(404, "任务不存在")
-        if task.status not in ("queued", "running"):
-            if task.status == status:
-                return {
-                    "id": task.id,
-                    "status": task.status,
-                    "output": task.output or "",
-                }
-            raise McpPairError(409, "任务已结束")
-        task.status = status
-        task.output = output or ""
-        task.error = error or ""
-        task.updated_at = _now()
-        await session.commit()
-        result = {"id": task.id, "status": task.status, "output": task.output or ""}
-    logger.info("mcp finish task=%s node=%s status=%s", result["id"], found["id"], status)
-    return result
+        if task.status == "queued":
+            raise McpPairError(409, "任务尚未启动")
+        if task.status == status and (task.output != output or task.error != error):
+            raise McpPairError(409, "结果与已保存的记录冲突")
+    await finish_execution(node["id"], task_id=task_id, execution_id=execution_id,
+                           generation=generation, status=status, output=output, error=error)
+    return {"id": task_id, "status": status, "output": output}

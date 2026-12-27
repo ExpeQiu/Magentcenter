@@ -5,6 +5,8 @@
 AGENTCENTER_MCP_URL  默认 http://47.113.225.93:8080/mcp
 AGENTCENTER_PAIR_CODE  仅在本地还没有有效会话时使用
 """
+import hashlib
+import tempfile
 import json
 import os
 import socket
@@ -315,6 +317,43 @@ def run_agent(task):
     return {"status": "completed", "output": text[:8000], "error": ""}
 
 
+def result_dir():
+    endpoint = hashlib.sha256(BASE.encode()).hexdigest()[:16]
+    return Path(SESSION_FILE).parent / ".mcp-results" / endpoint
+
+
+def persist_result(task, result):
+    directory = result_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    payload = dict(result, task_id=task["id"], execution_id=task.get("execution_id", ""),
+                   generation=task.get("assignment_generation"))
+    key = hashlib.sha256((payload["execution_id"] or task["id"]).encode()).hexdigest()
+    path = directory / f"{key}.json"
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False, mode="w") as tmp:
+        json.dump(payload, tmp, ensure_ascii=False)
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name, path)
+    return path
+
+
+def flush_results(sid):
+    for path in result_dir().glob("*.json"):
+        try:
+            body = json.loads(path.read_text())
+            receipt = tool_payload(call_tool(sid, "finish_task", body))
+            if not receipt or receipt.get("id") != body["task_id"] or receipt.get("status") != body["status"]:
+                raise RuntimeError("missing result acknowledgement")
+            path.unlink(missing_ok=True)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:
+                raise
+            path.replace(path.with_suffix(".rejected"))
+            sys.stderr.write(f"agentcenter-mcp: result conflict {path.name}\n")
+        except json.JSONDecodeError:
+            path.replace(path.with_suffix(".invalid"))
+
+
 def serve():
     """常驻探活，并经 MCP 领取、回写本节点任务。"""
     while True:
@@ -333,12 +372,13 @@ def serve():
         sys.stderr.write("agentcenter-mcp: serve online\n")
         while sid:
             try:
+                flush_results(sid)
                 resp, _ = http_post(
                     {
                         "jsonrpc": "2.0",
                         "id": 51,
                         "method": "tools/call",
-                        "params": {"name": "claim_task", "arguments": {}},
+                        "params": {"name": "claim_task", "arguments": {"fenced_start": True}},
                     },
                     sid,
                 )
@@ -348,17 +388,16 @@ def serve():
                     time.sleep(15)
                     continue
                 sys.stderr.write(f"agentcenter-mcp: claimed task={task.get('id')}\n")
+                if task.get("execution_id"):
+                    receipt = tool_payload(call_tool(sid, "claim_task", {
+                        "start_id": task["execution_id"],
+                        "generation": task["assignment_generation"],
+                    }))
+                    if not receipt or receipt.get("started") != task["execution_id"]:
+                        raise RuntimeError("missing start acknowledgement")
                 result = run_agent(task)
-                call_tool(
-                    sid,
-                    "finish_task",
-                    {
-                        "task_id": task.get("id") or "",
-                        "status": result["status"],
-                        "output": result["output"],
-                        "error": result["error"],
-                    },
-                )
+                persist_result(task, result)
+                flush_results(sid)
                 sys.stderr.write(
                     f"agentcenter-mcp: finished task={task.get('id')} status={result['status']}\n"
                 )

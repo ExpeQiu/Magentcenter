@@ -58,6 +58,7 @@ const TASK_LABEL: Record<string, string> = {
   running: "执行中",
   completed: "完成",
   failed: "失败",
+  timeout: "超时",
   cancelled: "已取消",
 };
 
@@ -86,8 +87,10 @@ function sessionId(): string {
 function taskBubble(task: TaskInfo): string {
   if (task.status === "completed") {
     const output = (task.output || "").trim() || "任务已完成。";
+    if (task.lifecycle_status === "consultation") return output;
     return output.length > 280 ? `${output.slice(0, 279)}…` : output;
   }
+  if (task.status === "timeout") return (task.error || "").trim() || "任务执行超时。";
   if (task.status === "failed") return (task.error || "").trim() || "任务失败。";
   if (task.status === "cancelled") return "任务已取消。";
   return `任务仍在${TASK_LABEL[task.status] || task.status}。`;
@@ -426,8 +429,14 @@ export function SuperAiPage() {
         taskStatus: res.task_status || undefined,
       },
     ]);
-    if (res.task_id) {
-      setWatching((prev) => (prev.includes(res.task_id as string) ? prev : [...prev, res.task_id as string]));
+    const taskId = res.task_id;
+    if (taskId) {
+      setWatching((prev) => {
+        if (["completed", "failed", "cancelled", "timeout"].includes(res.task_status || "")) {
+          return prev.filter((id) => id !== taskId);
+        }
+        return prev.includes(taskId) ? prev : [...prev, taskId];
+      });
     }
   }
 
@@ -471,7 +480,7 @@ export function SuperAiPage() {
                 : ev
             )
           );
-          if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
+          if (["completed", "failed", "cancelled", "timeout"].includes(task.status)) {
             setWatching((prev) => prev.filter((item) => item !== id));
           }
         } catch (err) {

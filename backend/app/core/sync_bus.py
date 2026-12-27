@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import random
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -244,14 +246,20 @@ async def ingest(message: dict, *, authenticated_node_id: str) -> dict:
     return {"message_id": message_id, "status": "acked", "applied": applied}
 
 
-async def pending_outbox(limit: int = 50) -> list[dict]:
+async def pending_outbox(limit: int = 50, *, due_only: bool = False) -> list[dict]:
     factory = get_session_factory()
     async with factory() as session:
-        rows = (
-            await session.execute(
-                select(OutboxRecord).where(OutboxRecord.acked == 0).order_by(OutboxRecord.id).limit(limit)
-            )
-        ).scalars().all()
+        # Only a destination's oldest unacknowledged event may advance.
+        heads = select(func.min(OutboxRecord.id)).where(
+            OutboxRecord.acked == 0
+        ).group_by(OutboxRecord.target_center_id)
+        query = select(OutboxRecord).where(OutboxRecord.acked == 0)
+        if due_only:
+            query = query.where(
+                OutboxRecord.id.in_(heads),
+                (OutboxRecord.next_attempt.is_(None)) | (OutboxRecord.next_attempt <= datetime.utcnow()),
+            ).order_by(func.coalesce(OutboxRecord.next_attempt, OutboxRecord.created_at))
+        rows = (await session.execute(query.order_by(OutboxRecord.id).limit(limit))).scalars().all()
         items = []
         for row in rows:
             try:
@@ -261,7 +269,7 @@ async def pending_outbox(limit: int = 50) -> list[dict]:
         return items
 
 
-async def bump_outbox_attempt(message_id: str) -> None:
+async def bump_outbox_attempt(message_id: str, reason: str = "peer unavailable") -> None:
     factory = get_session_factory()
     async with factory() as session:
         row = (
@@ -270,11 +278,18 @@ async def bump_outbox_attempt(message_id: str) -> None:
         if row is None or row.acked:
             return
         row.attempts = int(row.attempts or 0) + 1
+        row.last_error = reason
+        delay = min(300, 2 ** min(9, row.attempts)) * random.uniform(0.8, 1.2)
+        row.next_attempt = datetime.utcnow() + timedelta(seconds=delay)
         await session.commit()
         logger.info("outbox retry message_id=%s attempts=%s", message_id, row.attempts)
 
 
 async def _peer_deliver(target_center_id: str, message: dict) -> bool:
+    return await asyncio.to_thread(_send_peer, target_center_id, message)
+
+
+def _send_peer(target_center_id: str, message: dict) -> bool:
     """向已知 peer（fleet_link 云端）投递一条 outbox 消息。成功返回 True。"""
     import json
     import urllib.error
@@ -334,42 +349,36 @@ async def _peer_deliver(target_center_id: str, message: dict) -> bool:
 async def dispatch_pending(limit: int = 50) -> dict:
     """本中心落地确认；已知 peer 真实投递；未知远端记 waiting。"""
     ident = load_or_create_identity()
-    acked = 0
-    waiting = 0
-    delivered = 0
-    for message in await pending_outbox(limit):
+    messages = await pending_outbox(limit, due_only=True)
+    slots = asyncio.Semaphore(4)
+
+    async def deliver(message):
         message_id = str(message.get("message_id") or "")
         target = str(message.get("target_center_id") or "")
         if not message_id:
-            continue
-        if target and target != ident.center_id:
-            if await _peer_deliver(target, message):
-                await ack_outbox(message_id)
-                delivered += 1
-                acked += 1
-            else:
-                await bump_outbox_attempt(message_id)
-                waiting += 1
-                logger.info("outbox waiting remote message_id=%s target=%s", message_id, target)
-            continue
-        source = str(message.get("source_node_id") or ident.node_id)
+            return "waiting"
         try:
-            await ingest(message, authenticated_node_id=source)
-        except SyncConflict as exc:
-            await bump_outbox_attempt(message_id)
-            waiting += 1
-            logger.warning("outbox apply rejected message_id=%s err=%s", message_id, exc)
-            continue
-        await ack_outbox(message_id)
-        acked += 1
-    if acked or waiting or delivered:
-        logger.info(
-            "outbox dispatch acked=%s waiting=%s peer_delivered=%s",
-            acked,
-            waiting,
-            delivered,
-        )
-    return {"acked": acked, "waiting": waiting, "peer_delivered": delivered}
+            if target and target != ident.center_id:
+                async with slots:
+                    if not await _peer_deliver(target, message):
+                        await bump_outbox_attempt(message_id)
+                        return "waiting"
+                outcome = "remote"
+            else:
+                source = str(message.get("source_node_id") or ident.node_id)
+                await ingest(message, authenticated_node_id=source)
+                outcome = "local"
+            await ack_outbox(message_id)
+            return outcome
+        except Exception as exc:
+            logger.exception("outbox delivery failed message_id=%s", message_id)
+            await bump_outbox_attempt(message_id, type(exc).__name__)
+            return "waiting"
+
+    outcomes = await asyncio.gather(*(deliver(message) for message in messages))
+    waiting = outcomes.count("waiting")
+    return {"acked": len(outcomes) - waiting, "waiting": waiting,
+            "peer_delivered": outcomes.count("remote")}
 
 
 async def ack_outbox(message_id: str) -> None:

@@ -13,7 +13,7 @@ import math
 import struct
 
 import httpx
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, WebSocketException
+from fastapi import HTTPException, APIRouter, WebSocket, WebSocketDisconnect, WebSocketException
 from pydantic import ValidationError
 
 from app.config import get_settings
@@ -266,6 +266,7 @@ async def voice_socket(websocket: WebSocket) -> None:
                 result = await device_turn(
                     _token_from(websocket),
                     text,
+                    request_id=str(data.get("request_id") or ""),
                     workspace_slug=workspace,
                     pending=pending,
                     registry=websocket.app.state.registry,
@@ -275,6 +276,10 @@ async def voice_socket(websocket: WebSocket) -> None:
                     confirmation_id=confirmation_id,
                     session_id=session_id,
                 )
+            except HTTPException as exc:
+                await websocket.send_json({"type": "ac.error", "detail": exc.detail})
+                await websocket.send_json({"type": "ac.turn_done", "task_id": ""})
+                continue
             except DeviceAuthError as exc:
                 logger.info("voice turn denied device=%s detail=%s", principal.node_id, exc)
                 await websocket.send_json({"type": "ac.error", "detail": "device auth failed"})

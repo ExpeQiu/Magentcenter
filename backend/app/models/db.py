@@ -384,8 +384,21 @@ class InboxRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
+class TurnRequestRecord(Base):
+    __tablename__ = "turn_requests"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64))
+    run_id: Mapped[str] = mapped_column(String(64))
+    task_id: Mapped[str] = mapped_column(String(36), default="")
+    response: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class OutboxRecord(Base):
     __tablename__ = "outbox"
+    next_attempt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, default="")
     __table_args__ = (UniqueConstraint("message_id", name="uq_outbox_message"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -396,6 +409,33 @@ class OutboxRecord(Base):
     acked: Mapped[int] = mapped_column(Integer, default=0)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class ExpertOutcomeRecord(Base):
+    """One factual assessment per child, committed with the final review."""
+
+    __tablename__ = "super_ai_expert_outcomes"
+
+    task_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), index=True)
+    runtime: Mapped[str] = mapped_column(String(32))
+    agent_id: Mapped[str] = mapped_column(String(128))
+    state: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class ConsultationRecord(Base):
+    """A bounded SuperAI review and the reserved IDs of its specialist tasks."""
+
+    __tablename__ = "super_ai_consultations"
+
+    task_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    run_id: Mapped[str] = mapped_column(String(64), unique=True)
+    members_json: Mapped[str] = mapped_column(Text)
+    deadline: Mapped[datetime] = mapped_column(DateTime, index=True)
+    ready: Mapped[bool] = mapped_column(default=False)
+    cleanup_pending: Mapped[bool] = mapped_column(default=False)
+    summarize_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class SuperAiFollowupRecord(Base):
@@ -708,6 +748,9 @@ _engine = None
 _session_factory = None
 
 _MIGRATIONS: list[tuple[str, str, str]] = [
+    ("super_ai_consultations", "cleanup_pending", "INTEGER NOT NULL DEFAULT 0"),
+    ("outbox", "next_attempt", "DATETIME"),
+    ("outbox", "last_error", "TEXT DEFAULT ''"),
     ("hardware_commands", "policy_version", "INTEGER NOT NULL DEFAULT 0"),
     ("hardware_commands", "actor", "VARCHAR(32) NOT NULL DEFAULT ''"),
     ("hardware_commands", "target_credential", "VARCHAR(64) NOT NULL DEFAULT ''"),

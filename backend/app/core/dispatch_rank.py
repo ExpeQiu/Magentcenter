@@ -205,6 +205,8 @@ def prepare_shortlist(
     outcomes_path: Path | None = None,
     duty_loader=None,
     limit: int = SHORTLIST_LIMIT,
+    explicit_names: frozenset[str] = frozenset(),
+    review: bool = False,
 ) -> list[dict[str, Any]]:
     """只留下职责或小队对得上的候选。对不上时返回空名单，不退回 main。"""
     if squads is None:
@@ -233,6 +235,9 @@ def prepare_shortlist(
                 avoids = f"{avoids} {extra_avoids}".strip()
         does_tokens = content_tokens(does) | content_tokens(str(entry.get("name") or ""))
         avoid_tokens = content_tokens(avoids)
+        if review:
+            does_tokens.update(user_tokens(does))
+            avoid_tokens.update(user_tokens(re.sub(r"不负责|不要|禁止|别派", " ", avoids)))
         duty_hits = [
             token
             for token in query
@@ -244,7 +249,10 @@ def prepare_shortlist(
             )
         ]
         avoid_hits = [token for token in query if token in avoid_tokens or (len(token) >= 3 and token in avoids)]
-        named = _named(text, entry)
+        named = (
+            agent_id.casefold() in explicit_names or str(entry.get("name") or "").casefold() in explicit_names
+            if explicit_names else _named(text, entry)
+        )
         score = 0
         why: list[str] = []
         if duty_hits and not avoid_hits:
@@ -275,6 +283,8 @@ def prepare_shortlist(
                 "squad_id": squad_id,
                 "squad_name": str(squad.get("squad_name") or ""),
                 "score": score,
+                "duty_match": bool(duty_hits),
+                "avoid_match": bool(avoid_hits),
                 "why": "；".join(why),
             }
         )

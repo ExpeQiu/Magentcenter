@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 NODE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 MODES = ("plugin", "webhook", "local")
-_claim_lock = asyncio.Lock()
 
 
 class FleetAuthError(Exception):
@@ -1044,6 +1043,11 @@ async def call_peer(
         raise FleetError("终端不属于当前团队")
     if not owner:
         owner = (workspace_id or "").strip()
+    return await _dispatch_peer(caller.id, target_id, runtime, agent_id, prompt,
+                                task_manager, owner, origin)
+
+
+async def _dispatch_peer(caller_id, target_id, runtime, agent_id, prompt, task_manager, owner, origin):
     plan = await plan_dispatch(target_id, runtime, agent_id, workspace_id=owner)
     from app.models.schemas import CreateTaskRequest
 
@@ -1062,7 +1066,7 @@ async def call_peer(
     kind = _agent_kind(agents, agent_id)
     logger.info(
         "fleet call caller=%s target=%s kind=%s runtime=%s agent=%s task=%s local=%s",
-        caller.id,
+        caller_id,
         plan["node_id"],
         kind,
         runtime,
@@ -1075,7 +1079,7 @@ async def call_peer(
     await append_chain(
         kind="call",
         task_id=info.id,
-        actor_id=caller.id,
+        actor_id=caller_id,
         target_id=plan["node_id"],
         intent=kind,
         status="queued",
@@ -1084,7 +1088,7 @@ async def call_peer(
     )
     return {
         "id": info.id,
-        "caller": caller.id,
+        "caller": caller_id,
         "node_id": plan["node_id"],
         "local": bool(plan["local"]),
         "runtime": runtime,
@@ -1132,7 +1136,10 @@ async def call_peer_as_cloud(
     nodes = await list_nodes(workspace_id)
     local = [n for n in nodes if n.get("bound") and n.get("mode") == "local"]
     if not local:
-        raise FleetError("云端还没有绑定本机智能体")
+        if not target or target == "local" or not prompt.strip() or runtime not in ("openclaw", "hermes"):
+            raise FleetError("需要有效的远端目标和任务内容")
+        return await _dispatch_peer("cloud", target, runtime,
+                                    agent_id, prompt, task_manager, workspace_id, origin)
     if len(local) > 1:
         raise FleetError("云端本机节点不唯一")
     return await call_peer(
@@ -1391,47 +1398,12 @@ async def claim(token: str) -> dict[str, Any] | None:
     if not rec.bound:
         logger.info("fleet claim skipped unbound node=%s", rec.id)
         return None
-    async with _claim_lock:
-        factory = get_session_factory()
-        async with factory() as session:
-            q = (
-                select(TaskRecord)
-                .where(TaskRecord.node_id == rec.id)
-                .where(TaskRecord.status == "queued")
-                .order_by(TaskRecord.created_at)
-                .limit(1)
-            )
-            task = (await session.execute(q)).scalar_one_or_none()
-            if task is None:
-                return None
-            task.status = "running"
-            task.updated_at = _now()
-            session.add(
-                TaskEventRecord(
-                    task_id=task.id,
-                    event_type="status",
-                    content=f"claimed by {rec.id}",
-                    event_json="{}",
-                )
-            )
-            await session.commit()
-            payload = {
-                "id": task.id,
-                "agent_id": task.agent_id,
-                "runtime": task.runtime,
-                "prompt": task.prompt,
-                "system_prompt": task.system_prompt or "",
-                "session_id": task.session_id or "",
-            }
-    from app.core.execution import ClaimError, accept_remote
+    from app.core.execution import claim_next
 
-    try:
-        fresh = await accept_remote(payload["id"], rec.id, attempt=1)
-    except ClaimError as exc:
-        logger.warning("fleet claim accept_remote denied task=%s detail=%s", payload["id"], exc)
+    payload = await claim_next(rec.id, transport="fleet")
+    if payload is None:
         return None
-    if not fresh:
-        logger.info("fleet claim already received task=%s node=%s", payload["id"], rec.id)
+    payload["id"] = payload["task_id"]
     logger.info(
         "fleet claimed task=%s node=%s runtime=%s agent=%s",
         payload["id"],
@@ -1494,6 +1466,24 @@ async def finish(
                     "duration_ms": int(task.duration_ms or 0),
                 }
             raise FleetError(f"task already finished: {task.status}")
+        from app.models.db import ExecutionRecord
+        from sqlalchemy import update
+
+        claimed = await session.execute(
+            update(TaskRecord).where(
+                TaskRecord.id == task.id, TaskRecord.node_id == rec.id,
+                TaskRecord.status == "running",
+            ).values(status=status)
+        )
+        if not claimed.rowcount:
+            raise FleetError("task is not running")
+        await session.execute(update(ExecutionRecord).where(
+            ExecutionRecord.task_id == task.id, ExecutionRecord.node_id == rec.id,
+            ExecutionRecord.dedupe_key.like("remote:%"),
+            ExecutionRecord.status.in_(("accepted", "running", "unknown")),
+        ).values(status={"completed": "succeeded", "failed": "failed",
+                         "cancelled": "stopped", "timeout": "interrupted"}[status],
+                 delivery_ack="result_persisted", updated_at=_now()))
         task.status = status
         task.output = output or ""
         task.error = error or ""

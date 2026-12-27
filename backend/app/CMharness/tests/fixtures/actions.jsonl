@@ -1,0 +1,2 @@
+{"type":"call_tool","name":"read_file","args":{"path":"notes.txt"}}
+{"type":"finish","sections":[{"heading":"进展","body":"试运行已覆盖三个小组。","source":"notes.txt","quote":"试运行已覆盖三个小组。"},{"heading":"下一步","body":"下周收集各组反馈。","source":"notes.txt","quote":"下周收集各组反馈。"}]}

@@ -1,0 +1,90 @@
+--- a/cmharness/runner.py
++++ b/cmharness/runner.py
+@@ -34,10 +34,11 @@
+ 
+ 
+ class Journal:
+-    def __init__(self, run_dir: Path, run_id: str):
++    def __init__(self, run_dir: Path, run_id: str, listener=None):
+         self.run_id = run_id
+         self.turn = 0
+         self.seq = 0
++        self._listener = listener
+         self._handle = open(run_dir / "events.jsonl", "a", encoding="utf-8")
+ 
+     def emit(self, event: str, **fields):
+@@ -53,6 +54,8 @@
+             json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+         )
+         self._handle.flush()
++        if self._listener is not None:
++            self._listener(record)
+ 
+     def close(self):
+         if self._handle.closed:
+@@ -191,13 +194,15 @@
+     return 3
+ 
+ 
+-def run(task, workspace, run_dir, decide, read, hooks=None) -> dict:
++def run(task, workspace, run_dir, decide, read, hooks=None, authorize_path=None) -> dict:
+     """执行已通过结构校验的任务。模型只能看到目标、栏目、授权路径和历史副本。"""
+     hooks = hooks or {}
++    if authorize_path is None:
++        authorize_path = authorize
+     workspace = Path(workspace)
+     run_dir = Path(run_dir)
+     run_id = run_dir.name
+-    journal = Journal(run_dir, run_id)
++    journal = Journal(run_dir, run_id, hooks.get("on_event"))
+     turns_used = 0
+     calls_used = 0
+     evidence = {}
+@@ -282,6 +287,7 @@
+                     turns_used,
+                     verified,
+                     last_error,
++                    authorize_path,
+                 )
+                 if isinstance(outcome, dict):
+                     return outcome
+@@ -388,6 +394,7 @@
+     turns_used,
+     verified,
+     last_error,
++    authorize_path,
+ ):
+     if action["name"] != "read_file":
+         journal.emit("rejected", code="unknown_tool")
+@@ -403,7 +410,7 @@
+             None,
+         )
+     try:
+-        path = authorize(workspace, source, action["args"])
++        path = authorize_path(workspace, source, action["args"])
+     except ToolError as exc:
+         journal.emit("rejected", code=exc.code)
+         return _close_failed(
+--- a/cmharness/__main__.py
++++ b/cmharness/__main__.py
+@@ -20,11 +20,20 @@
+     run_parser.add_argument("--task", required=True)
+     run_parser.add_argument("--out", required=True)
+     run_parser.add_argument("--model-command", metavar="EXECUTABLE", help="外部模型适配器可执行文件路径")
++    sub.add_parser("turn")
+     try:
+         args = parser.parse_args(argv)
+     except SystemExit as exc:
+         code = exc.code
+         return code if isinstance(code, int) else 2
++    if args.command == "turn":
++        from cmharness.hostturn import serve
++
++        for stream in (sys.stdin, sys.stdout):
++            reconfigure = getattr(stream, "reconfigure", None)
++            if reconfigure is not None:
++                reconfigure(encoding="utf-8")
++        return serve(sys.stdin, sys.stdout)
+     out = _against_cwd(args.out)
+     run_id = str(uuid.uuid4())
+     run_dir = out / run_id

@@ -139,14 +139,35 @@ async def lifespan(app: FastAPI):
 
         while True:
             try:
-                from app.core.super_ai_delivery import deliver_pending
-
-                await deliver_pending()
-                await dispatch_pending()
+                result = await dispatch_pending()
+                if result["acked"]:
+                    continue
             except Exception:
                 logger.exception("outbox dispatch failed")
             await asyncio.sleep(15)
 
+    async def _deliver_results() -> None:
+        from app.core.super_ai_delivery import deliver_pending
+
+        while True:
+            try:
+                await deliver_pending()
+            except Exception:
+                logger.exception("result delivery failed")
+            await asyncio.sleep(2)
+
+    async def _collect_reviews() -> None:
+        from app.domain.superagent.harness import collect_reviews
+
+        while True:
+            try:
+                await collect_reviews(task_manager)
+            except Exception:
+                logger.exception("review collection failed")
+            await asyncio.sleep(3)
+
+    review_task = asyncio.create_task(_collect_reviews())
+    result_task = asyncio.create_task(_deliver_results())
     outbox_task = asyncio.create_task(_pump_outbox())
     app.state.outbox_task = outbox_task
 
@@ -205,9 +226,12 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("voice ws library=%s path=/api/voice/ws", ws_lib)
     yield
+    review_task.cancel()
+    result_task.cancel()
     outbox_task.cancel()
     supervisor_task.cancel()
     knowledge_task.cancel()
+    await asyncio.gather(review_task, result_task, return_exceptions=True)
     try:
         await outbox_task
     except asyncio.CancelledError:

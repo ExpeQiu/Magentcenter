@@ -810,7 +810,10 @@ export const api = {
     request<SuperAiTurnResponse>("/api/super-ai/turn", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        ...body,
+        request_id: body.request_id || crypto.getRandomValues(new Uint32Array(4)).join("-"),
+      }),
     }),
   superAiTurns: () => request<SuperAiTurnCard[]>("/api/super-ai/turns"),
   superAiSession: (sessionId: string) =>
@@ -862,6 +865,7 @@ export interface SuperAiPending {
 }
 
 export interface SuperAiTurnRequest {
+  request_id?: string;
   text: string;
   workspace_slug: string;
   pending?: SuperAiPending | null;

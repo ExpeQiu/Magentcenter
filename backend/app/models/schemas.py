@@ -266,6 +266,7 @@ class SuperAiPending(BaseModel):
 
 
 class SuperAiTurnRequest(BaseModel):
+    request_id: str = Field(default="", max_length=128)
     text: str = ""
     workspace_slug: str = "cyber"
     pending: SuperAiPending | None = None
@@ -357,6 +358,7 @@ class DevicePairClaimResponse(BaseModel):
 
 
 class DeviceTurnRequest(BaseModel):
+    request_id: str = Field(default="", max_length=128)
     text: str = ""
     workspace_slug: str = "cyber"
     pending: SuperAiPending | None = None

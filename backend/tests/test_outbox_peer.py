@@ -147,3 +147,24 @@ def test_unknown_peer_center_waits(db, monkeypatch):
         assert result["waiting"] == 1
 
     asyncio.run(scenario())
+
+
+def test_offline_destination_does_not_block_other_centers(db, monkeypatch):
+    async def scenario():
+        await create_tables()
+        for index in range(50):
+            await _put_outbox(f"waiting-{index}", "offline")
+        await _put_outbox("ready", "online")
+        calls = []
+
+        async def send(target, message):
+            calls.append(message["message_id"])
+            return target == "online"
+
+        monkeypatch.setattr("app.core.sync_bus._peer_deliver", send)
+        assert await dispatch_pending() == {"acked": 1, "waiting": 1, "peer_delivered": 1}
+        assert calls == ["waiting-0", "ready"]
+        assert (await dispatch_pending())["waiting"] == 0
+        assert len(calls) == 2
+
+    asyncio.run(scenario())

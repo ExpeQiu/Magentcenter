@@ -1,0 +1,6 @@
+{
+  "goal": "给项目组写一页试运行简报",
+  "source": "notes.txt",
+  "sections": ["进展", "下一步"],
+  "limits": {"turns": 4, "calls": 2, "bytes": 65536}
+}

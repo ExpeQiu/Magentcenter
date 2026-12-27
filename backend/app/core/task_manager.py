@@ -114,7 +114,9 @@ class TaskManager:
             raise ValueError(f"runtime not enabled: {rt}")
         return rt
 
-    async def create_task(self, req: CreateTaskRequest) -> TaskInfo:
+    async def create_task(
+        self, req: CreateTaskRequest, *, review_member: tuple[str, str, datetime] | None = None,
+    ) -> TaskInfo:
         from app.core.storage_guard import StorageError, ensure_capacity
         from app.paths import data_dir
 
@@ -154,7 +156,7 @@ class TaskManager:
         # 固化 runtime，供 dispatch 使用
         req = req.model_copy(update={"runtime": runtime})  # type: ignore[arg-type]
 
-        task_id = str(uuid.uuid4())
+        task_id = review_member[1] if review_member else str(uuid.uuid4())
         project_id = req.project_id or ""
         workspace_id = req.workspace_id or ""
 
@@ -267,7 +269,29 @@ class TaskManager:
                 origin=(req.origin if req.origin in ("local", "super_ai") else "local"),
                 visibility="private" if (req.origin or "local") == "local" else "shared",
             )
+            from app.core.turn_receipts import subscribe
+
+            if review_member:
+                # Serialize admission with parent cancellation and collection.
+                from app.models.db import ConsultationRecord
+
+                admitted = await session.execute(
+                    update(TaskRecord).where(
+                        TaskRecord.id == review_member[0], TaskRecord.status == "running",
+                        TaskRecord.workspace_id == workspace_id,
+                        select(ConsultationRecord.task_id).where(
+                            ConsultationRecord.task_id == review_member[0],
+                            ConsultationRecord.ready.is_(False),
+                            ConsultationRecord.summarize_until == review_member[2],
+                            ConsultationRecord.deadline > datetime.utcnow(),
+                        ).exists(),
+                    ).values(updated_at=datetime.utcnow())
+                )
+                if not admitted.rowcount:
+                    raise ValueError("review no longer accepting tasks")
             session.add(rec)
+            if not review_member:
+                await subscribe(session, rec)
             await session.commit()
             await session.refresh(rec)
             info = self._record_to_info(rec)
@@ -803,6 +827,11 @@ class TaskManager:
             return task
         if task.status == "cancelled":
             return task
+        if task.lifecycle_status == "consultation":
+            from app.domain.superagent.harness import cancel_review
+
+            await cancel_review(task_id, self)
+            return await self.get_task(task_id)
         if task.status == "queued":
             await self._release_unstarted(task_id)
             await self._update_task(
@@ -831,6 +860,8 @@ class TaskManager:
         task = await self.get_task(task_id)
         if not task:
             raise ValueError(f"task not found: {task_id}")
+        if task.lifecycle_status == "consultation":
+            raise ValueError("请从超级 AI 重新发起联合评审。")
         if task.status not in ("failed", "cancelled", "timeout"):
             raise ValueError(f"task {task_id} cannot be retried (status={task.status})")
 

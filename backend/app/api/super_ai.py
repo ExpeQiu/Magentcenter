@@ -136,6 +136,7 @@ async def turn(req: SuperAiTurnRequest, request: Request) -> SuperAiTurnResponse
 
     result = await handle_turn(
         req.text,
+        request_id=req.request_id,
         workspace_slug=req.workspace_slug,
         pending=req.pending,
         last_href=req.last_href,
@@ -165,8 +166,14 @@ async def client_turn(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     if "super_ai.turn" not in principal.scopes and "*" not in principal.scopes:
         raise HTTPException(status_code=403, detail="scope super_ai.turn required")
+    if principal.workspace_id and req.workspace_slug and principal.workspace_id != req.workspace_slug:
+        from app.core.workspaces import resolve_workspace_id
+
+        if await resolve_workspace_id(req.workspace_slug) != principal.workspace_id:
+            raise HTTPException(403, "客户端未绑定此工作区")
     result = await handle_turn(
         req.text,
+        request_id=req.request_id,
         workspace_slug=req.workspace_slug or principal.workspace_id or "cyber",
         pending=req.pending,
         last_href=req.last_href,
@@ -321,6 +328,7 @@ async def device_say(
         return await device_turn(
             x_device_token,
             req.text,
+            request_id=req.request_id,
             workspace_slug=req.workspace_slug,
             pending=req.pending,
             registry=request.app.state.registry,

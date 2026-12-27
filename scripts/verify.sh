@@ -174,7 +174,7 @@ check "Agent 统计" "'$AC' --json agents stats | python3 -c \"import sys,json; 
 # 桌面端 / 控制台若在跑，确认 CSS 不是 404（打包拷错 distDir 时会无样式）
 FE_URL="http://127.0.0.1:${FRONTEND_PORT:-3013}"
 if curl -sf -o /dev/null "$FE_URL/cyber/tasks"; then
-  CSS_HREF=$(curl -sS "$FE_URL/cyber/tasks" | python3 -c "import sys,re; h=sys.stdin.read(); m=re.search(r'href=\"(/_next/static/css/[^\"]+)\"', h); print(m.group(1) if m else '')")
+  CSS_HREF=$(command curl -fsSL "$FE_URL/cyber/tasks" | python3 -c "import sys,re; h=sys.stdin.read(); m=re.search(r'href=\"(/_next/static/css/[^\"]+)\"', h); print(m.group(1) if m else '')")
   if [[ -n "$CSS_HREF" ]]; then
     check "前端 CSS 可加载" "code=\$(curl -s -o /dev/null -w '%{http_code}' '$FE_URL$CSS_HREF'); [[ \$code == 200 ]]"
   else
@@ -306,6 +306,8 @@ def req(method, path, body=None, headers=None):
     data_b = None if body is None else json.dumps(body).encode()
     r = urllib.request.Request(base + path, data=data_b, method=method)
     r.add_header("Content-Type", "application/json")
+    if not headers and os.environ.get("AGENTCENTER_SESSION"):
+        r.add_header("X-AgentCenter-Session", os.environ["AGENTCENTER_SESSION"])
     for k, v in (headers or {}).items():
         r.add_header(k, v)
     with urllib.request.urlopen(r, timeout=20) as resp:

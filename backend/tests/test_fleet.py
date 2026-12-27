@@ -30,6 +30,7 @@ class _Registry:
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCENTER_GUIDE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
     init_db(f"sqlite+aiosqlite:///{tmp_path}/fleet.db")
     return tmp_path
 
@@ -626,7 +627,7 @@ def test_any_endpoint_calls_other_agent_including_cloud(db, monkeypatch):
                 prompt="未绑定",
                 task_manager=manager,
             )
-        with pytest.raises(fleet.FleetError):
+        with pytest.raises(fleet.FleetAuthError):
             await fleet.call_peer_from_token(
                 voice["device_token"],
                 target="pi",

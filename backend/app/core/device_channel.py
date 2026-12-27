@@ -260,11 +260,13 @@ async def device_turn(
     channel: str = "voice",
     confirmation_id: str = "",
     session_id: str = "",
+    request_id: str = "",
 ) -> SuperAiTurnResponse:
     rec = await _require_voice(token)
     channel = channel if channel in ("voice", "desktop") else "voice"
     result = await handle_turn(
         text,
+        request_id=request_id,
         workspace_slug=workspace_slug,
         pending=pending,
         last_href="",

@@ -230,8 +230,11 @@ async def _authorize_claim(
     return task, delegation, existing
 
 
-async def claim_next(node_id: str, *, fenced_start: bool = False) -> dict | None:
-    """领取下一条排队给本节点的本地任务（外置 Node Agent 主路径）。"""
+async def claim_next(
+    node_id: str, *, fenced_start: bool = False, transport: str = "node",
+) -> dict | None:
+    """Only a local Node Agent may take an unassigned local task."""
+    remote = transport in {"fleet", "mcp"}
     ident = load_or_create_identity()
     factory = get_session_factory()
     async with factory() as session:
@@ -240,7 +243,7 @@ async def claim_next(node_id: str, *, fenced_start: bool = False) -> dict | None
                 select(TaskRecord)
                 .where(TaskRecord.status == "queued")
                 .where(TaskRecord.owner_center_id.in_([ident.center_id, ""]))
-                .where(TaskRecord.node_id.in_([node_id, "", "local"]))
+                .where(TaskRecord.node_id.in_([node_id] if remote else [node_id, "", "local"]))
                 .where(~select(ExecutionRecord.id).where(
                     ExecutionRecord.task_id == TaskRecord.id,
                     ExecutionRecord.status.in_(_LIVE | {"unknown"}),
@@ -277,6 +280,39 @@ async def claim_next(node_id: str, *, fenced_start: bool = False) -> dict | None
             if previous is not None and (previous.status != "reclaimed" or not fenced_start):
                 continue
             attempt = previous.attempt + 1 if previous else 1
+            # Reserve the task before counting slots, so concurrent SQLite writers
+            # see the preceding reservation even when their initial reads raced.
+            reserved = await session.execute(
+                update(TaskRecord).where(
+                    TaskRecord.id == task.id,
+                    TaskRecord.status == "queued",
+                    TaskRecord.cancel_requested_at.is_(None),
+                    TaskRecord.node_id == task.node_id,
+                    ~select(ExecutionRecord.id).where(
+                        ExecutionRecord.task_id == task.id,
+                        ExecutionRecord.status.in_(_LIVE | {"unknown"}),
+                    ).exists(),
+                ).values(node_id=node_id, updated_at=_now())
+                .execution_options(synchronize_session=False)
+            )
+            if not reserved.rowcount:
+                return None
+            if transport == "fleet":
+                from app.config import get_settings
+                from sqlalchemy import func
+
+                cap = get_settings().cloud_inbound_slots
+                active = select(func.count()).select_from(ExecutionRecord).where(
+                    ExecutionRecord.status.in_(_LIVE),
+                    ExecutionRecord.dedupe_key.like("remote:%"),
+                )
+                if cap > 0 and await session.scalar(active) >= cap:
+                    return None
+            if remote and not fenced_start:
+                from app.models.db import TaskEventRecord
+                task.status = "running"
+                session.add(TaskEventRecord(task_id=task.id, event_type="status",
+                                            content=f"claimed by {node_id}", event_json="{}"))
             task.node_id = node_id
             task.lifecycle_status = ""
             task.updated_at = _now()
@@ -288,8 +324,9 @@ async def claim_next(node_id: str, *, fenced_start: bool = False) -> dict | None
                     owner_center_id=ident.center_id,
                     node_id=node_id,
                     attempt=attempt,
-                    dedupe_key=_dedupe_key(task.id, "", attempt),
-                    status="accepted",
+                    dedupe_key=(f"remote:{task.id}:{attempt}" if transport == "fleet"
+                                else _dedupe_key(task.id, "", attempt)),
+                    status="running" if remote and not fenced_start else "accepted",
                     runtime=task.runtime or "",
                     agent_id=task.agent_id or "",
                     handle_kind=FENCED_NODE_HANDLE if fenced_start else "",

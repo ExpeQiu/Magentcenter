@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from app.core.execution import ClaimError
 from app.core.mcp_pair import (
     McpPairError,
     claim_task,
@@ -124,8 +125,12 @@ async def mcp_message(request: Request):
                         },
                         {
                             "name": "claim_task",
-                            "description": "领取这条 MCP 端自己节点上的一条排队任务",
-                            "inputSchema": {"type": "object", "properties": {}},
+                            "description": "领取本节点任务，或使用 start_id 确认启动",
+                            "inputSchema": {"type": "object", "properties": {
+                                "fenced_start": {"type": "boolean"},
+                                "start_id": {"type": "string"},
+                                "generation": {"type": "integer"},
+                            }},
                         },
                         {
                             "name": "finish_task",
@@ -134,6 +139,8 @@ async def mcp_message(request: Request):
                                 "type": "object",
                                 "properties": {
                                     "task_id": {"type": "string"},
+                                    "execution_id": {"type": "string"},
+                                    "generation": {"type": "integer"},
                                     "status": {"type": "string"},
                                     "output": {"type": "string"},
                                     "error": {"type": "string"},
@@ -183,7 +190,11 @@ async def mcp_message(request: Request):
             if name == "ping":
                 found = await ping(session_id)
             elif name == "claim_task":
-                found = await claim_task(session_id)
+                found = await claim_task(
+                    session_id, fenced_start=arguments.get("fenced_start") is True,
+                    start_id=str(arguments.get("start_id") or ""),
+                    generation=arguments.get("generation"),
+                )
             elif name == "finish_task":
                 found = await finish_task(
                     session_id,
@@ -191,6 +202,8 @@ async def mcp_message(request: Request):
                     str(arguments.get("status") or ""),
                     str(arguments.get("output") or ""),
                     str(arguments.get("error") or ""),
+                    str(arguments.get("execution_id") or ""),
+                    arguments.get("generation"),
                 )
             elif name == "register_agents":
                 found = await register_agents(
@@ -207,6 +220,6 @@ async def mcp_message(request: Request):
                 version,
             )
         return _rpc_error(req_id, -32601, "未知方法", 200)
-    except McpPairError as exc:
+    except (McpPairError, ClaimError) as exc:
         logger.info("mcp rejected method=%s status=%s", method or "-", exc.status_code)
-        return _rpc_error(req_id, -32001, exc.detail, exc.status_code)
+        return _rpc_error(req_id, -32001, getattr(exc, "detail", str(exc)), exc.status_code)
