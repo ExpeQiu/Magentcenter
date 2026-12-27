@@ -780,7 +780,7 @@ async def list_entries(
         rows = (await session.execute(stmt)).scalars().all()
     out: list[KnowledgeHit] = []
     cap = max(1, min(limit, 200))
-    if not runtime:
+    if not runtime and (not kinds or "shared_fact" in kinds):
         from app.core.wiki_files import list_wiki_hits
 
         out.extend(list_wiki_hits(layers=layers or None, limit=cap))
@@ -1129,7 +1129,7 @@ async def search_knowledge(
         if score <= 0:
             continue
         hits.append(_hit_from_record(r, q, score))
-    if not runtime:
+    if not runtime and (allow_kinds is None or "shared_fact" in allow_kinds):
         from app.core.wiki_files import search_wiki_hits
 
         hits.extend(

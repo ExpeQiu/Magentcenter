@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Avatar, type AvatarPhase } from "@/components/super-ai/avatar";
 import { OverviewStrip } from "@/components/super-ai/overview-strip";
+import { readSessionId, startNewSession } from "@/components/super-ai/session";
 import { TextBoard, type SuperEvent } from "@/components/super-ai/text-board";
 import {
   api,
@@ -48,7 +49,6 @@ const CHIPS = ["有哪些进行中的任务", "有哪些技能", "系统是否�
 const MOCK_UTTERANCE = "有哪些进行中的任务";
 const THREAD_KEY = "super-ai-thread";
 const EVENTS_KEY = "super-ai-events";
-const SESSION_KEY = "super-ai-session";
 const INPUT_MODE_KEY = "super-ai-input-mode";
 
 type InputMode = "voice" | "text";
@@ -77,11 +77,7 @@ function newId(): string {
 }
 
 function sessionId(): string {
-  const existing = sessionStorage.getItem(SESSION_KEY);
-  if (existing) return existing;
-  const id = newId();
-  sessionStorage.setItem(SESSION_KEY, id);
-  return id;
+  return readSessionId();
 }
 
 function taskBubble(task: TaskInfo): string {
@@ -183,6 +179,9 @@ export function SuperAiPage() {
   const recRef = useRef<SpeechRec | null>(null);
   const heardRef = useRef("");
   const holdingRef = useRef(false);
+  const sessionGen = useRef(0);
+  const currentSessionRef = useRef("");
+  const taskSessionRef = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const nextSlug = getLastWorkspaceSlug();
@@ -201,9 +200,12 @@ export function SuperAiPage() {
       /* ignore */
     }
     const sid = sessionId();
+    currentSessionRef.current = sid;
+    const gen = sessionGen.current;
     api
       .superAiSession(sid)
       .then((row) => {
+        if (sessionGen.current !== gen) return;
         const remote = (row.messages || [])
           .filter((m) => m.role === "user" || m.role === "assistant")
           .map((m) => ({
@@ -365,6 +367,8 @@ export function SuperAiPage() {
       );
       pushReply(res);
       const sid = sessionId();
+      currentSessionRef.current = sid;
+      if (res.task_id) taskSessionRef.current[res.task_id] = sid;
       const event: SuperEvent = {
         id: res.run_id,
         at: Date.now(),
@@ -455,22 +459,25 @@ export function SuperAiPage() {
             "super_ai task",
             JSON.stringify({ task_id: task.id, status: task.status })
           );
-          setMessages((prev) => {
-            const marker = `status-${task.id}-${task.status}`;
-            if (prev.some((item) => item.id === marker)) return prev;
-            return [
-              ...prev,
-              {
-                id: marker,
-                role: "assistant" as const,
-                text: taskBubble(task),
-                service: "tasks",
-                href: paths.workspace(slug).taskDetail(task.id),
-                taskId: task.id,
-                taskStatus: task.status,
-              },
-            ];
-          });
+          const taskSession = taskSessionRef.current[task.id] || "";
+          if (!taskSession || taskSession === currentSessionRef.current) {
+            setMessages((prev) => {
+              const marker = `status-${task.id}-${task.status}`;
+              if (prev.some((item) => item.id === marker)) return prev;
+              return [
+                ...prev,
+                {
+                  id: marker,
+                  role: "assistant" as const,
+                  text: taskBubble(task),
+                  service: "tasks",
+                  href: paths.workspace(slug).taskDetail(task.id),
+                  taskId: task.id,
+                  taskStatus: task.status,
+                },
+              ];
+            });
+          }
           setEvents((prev) =>
             prev.map((ev) =>
               ev.taskId === task.id
@@ -602,6 +609,23 @@ export function SuperAiPage() {
     }
   }
 
+  function startNewConversation() {
+    if (busy) return;
+    window.speechSynthesis?.cancel();
+    sessionGen.current += 1;
+    const sid = startNewSession();
+    currentSessionRef.current = sid;
+    setMessages([]);
+    setDraft("");
+    setPending(null);
+    setConfirmationId("");
+    setLastHref("");
+    setSelectedEventId("");
+    setVoiceHint("");
+    setPhase("idle");
+    console.info("super_ai new conversation", JSON.stringify({ session_id: sid }));
+  }
+
   const modeToggle = (
     <div className="flex rounded-lg border border-slate-700 p-0.5 text-sm">
       <button
@@ -670,12 +694,12 @@ export function SuperAiPage() {
         </div>
       </header>
       {inputMode === "voice" ? <OverviewStrip /> : null}
-      {providerOpen ? (
-        providerHostedOn === "cloud" ? (
-          <p className="border-b border-slate-800 px-5 py-3 text-sm text-slate-400">
-            本机超级AI 已对接云端，模型请在云端控制台设置。
-          </p>
-        ) : (
+      {providerOpen && providerHostedOn === "cloud" ? (
+        <p className="border-b border-slate-800 px-5 py-3 text-sm text-slate-400">
+          本机超级AI 已对接云端，模型请在云端控制台设置。
+        </p>
+      ) : null}
+      {providerOpen && providerHostedOn !== "cloud" ? (
         <form
           className="flex flex-wrap items-end gap-2 border-b border-slate-800 px-5 py-3 text-sm"
           onSubmit={(e) => {
@@ -715,7 +739,6 @@ export function SuperAiPage() {
           </button>
           {providerNote ? <span className="pb-1 text-xs text-slate-400">{providerNote}</span> : null}
         </form>
-        )
       ) : null}
 
       {inputMode === "voice" ? (
@@ -754,6 +777,14 @@ export function SuperAiPage() {
           >
             {phase === "listening" ? "松开" : "按住说"}
           </button>
+          <button
+            type="button"
+            onClick={startNewConversation}
+            disabled={busy}
+            className="mt-4 rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+          >
+            新对话
+          </button>
           {voiceHint ? (
             <p className="mt-4 text-center text-xs text-slate-500">{voiceHint}</p>
           ) : (
@@ -784,6 +815,7 @@ export function SuperAiPage() {
           draft={draft}
           onDraft={setDraft}
           onSend={(text) => void send(text)}
+          onNewConversation={startNewConversation}
           busy={busy}
           pending={pending}
           voiceHint={voiceHint}

@@ -7,6 +7,7 @@ from app.core.knowledge import (
     _upsert_entry,
     backfill_layers,
     build_task_inject_context,
+    list_entries,
     search_knowledge,
 )
 from app.core.skill_mine import (
@@ -91,6 +92,45 @@ def test_layer_weight_and_notes_hidden(tmp_path: Path):
             assert rec is not None
         assert rec.layer == "L2"
         assert rec.facet == "procedural"
+
+    asyncio.run(run())
+
+
+def test_kind_filter_excludes_wiki_shared_facts(tmp_path: Path, monkeypatch):
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "hermes-note.md").write_text(
+        "# Mock Hermes wiki\nMock Hermes appears in personal wiki.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("app.core.wiki_files.wiki_dir", lambda: str(wiki))
+
+    async def run() -> None:
+        init_db(f"sqlite+aiosqlite:///{tmp_path}/archive.db")
+        await create_tables()
+        await _upsert_entry(
+            kind="archive",
+            layer="notes",
+            facet="notes",
+            source_type="session_msg",
+            source_id="hermes-mock-session-1:0:user",
+            title="[hermes] user · hermes-mock",
+            content="Mock Hermes session archive body",
+        )
+        hits = await search_knowledge(
+            "Mock Hermes",
+            limit=20,
+            kinds=["archive"],
+            auto_backfill=False,
+            mode="vector",
+            include_archive=True,
+        )
+        assert hits
+        assert any(hit.source_type == "session_msg" or hit.kind == "archive" for hit in hits)
+        assert all(hit.source_type != "wiki_file" for hit in hits)
+        listed = await list_entries(limit=50, kind="archive")
+        assert any(hit.source_type == "session_msg" for hit in listed)
+        assert all(hit.kind == "archive" for hit in listed)
 
     asyncio.run(run())
 

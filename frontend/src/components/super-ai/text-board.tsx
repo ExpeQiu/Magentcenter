@@ -100,6 +100,7 @@ export function TextBoard({
   draft,
   onDraft,
   onSend,
+  onNewConversation,
   busy,
   pending,
   voiceHint,
@@ -123,6 +124,7 @@ export function TextBoard({
   draft: string;
   onDraft: (value: string) => void;
   onSend: (text: string) => void;
+  onNewConversation: () => void;
   busy: boolean;
   pending: SuperAiPending | null;
   voiceHint: string;
@@ -315,9 +317,7 @@ export function TextBoard({
 
       <div className="relative flex min-h-[24rem] min-w-0 flex-col lg:h-full lg:min-h-0">
         <div className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center">
-          <div className="pointer-events-auto">
-            <Avatar phase={phase} size="stage" />
-          </div>
+          <Avatar phase={phase} size="stage" />
         </div>
         <div className="relative z-10 min-h-0 flex-1">
           <div ref={scrollerRef} className="absolute inset-x-0 bottom-0 max-h-[34%] space-y-3 overflow-y-auto px-4 pb-3 sm:px-6">
@@ -376,7 +376,7 @@ export function TextBoard({
             onSend(draft);
           }}
         >
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <textarea
               value={draft}
               onChange={(e) => onDraft(e.target.value)}
@@ -388,8 +388,16 @@ export function TextBoard({
               }}
               rows={2}
               placeholder="输入文字…"
-              className="min-h-14 flex-1 resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              className="min-h-14 min-w-[12rem] flex-1 resize-none rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-sm outline-none focus:border-indigo-500"
             />
+            <button
+              type="button"
+              onClick={onNewConversation}
+              disabled={busy}
+              className="h-14 rounded-xl border border-slate-700 px-4 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+            >
+              新对话
+            </button>
             <button
               type="button"
               aria-label="按住说话"
