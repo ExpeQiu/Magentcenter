@@ -243,6 +243,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
     monkeypatch.setenv("LOCAL_EXECUTOR_SCAN", "off")
     monkeypatch.setenv("CLOUD_CONNECTOR", "off")
+    monkeypatch.setenv("DEPLOY_PROFILE", "cloud")
     monkeypatch.setenv("FLEET_CLOUD_URL", "")
     monkeypatch.setenv("KNOWLEDGE_INJECT_ENABLED", "false")
     monkeypatch.setenv("SKILL_MINE_ENABLED", "false")

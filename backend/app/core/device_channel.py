@@ -262,6 +262,28 @@ async def device_turn(
     session_id: str = "",
     request_id: str = "",
 ) -> SuperAiTurnResponse:
+    from app.config import get_settings
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_device_turn, relays_super_ai
+
+    settings = get_settings()
+    if relays_super_ai(settings):
+        try:
+            data = await forward_device_turn(
+                settings,
+                token,
+                {
+                    "text": text,
+                    "request_id": request_id,
+                    "workspace_slug": workspace_slug,
+                    "pending": pending.model_dump() if pending is not None else None,
+                    "channel": channel if channel in ("voice", "desktop") else "voice",
+                    "confirmation_id": confirmation_id,
+                    "session_id": session_id,
+                },
+            )
+        except CloudSuperAiError as exc:
+            raise DeviceAuthError(exc.detail) from exc
+        return SuperAiTurnResponse(**data)
     rec = await _require_voice(token)
     channel = channel if channel in ("voice", "desktop") else "voice"
     result = await handle_turn(
@@ -300,6 +322,15 @@ async def device_turn(
 
 
 async def device_task(token: str, task_id: str, task_manager) -> dict:
+    from app.config import get_settings
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_device_task, relays_super_ai
+
+    settings = get_settings()
+    if relays_super_ai(settings):
+        try:
+            return await forward_device_task(settings, token, task_id)
+        except CloudSuperAiError as exc:
+            raise DeviceAuthError(exc.detail) from exc
     rec = await _require_voice(token)
     from app.core.confirmations import device_can_read
 

@@ -278,9 +278,13 @@ def create_app() -> FastAPI:
     async def session_status(request: Request):
         from app.core.local_auth import session_matches
 
+        from app.core.access import console_gate_required
+
         header = request.headers.get("x-agentcenter-session") or ""
         cookie = request.cookies.get("ac_session") or ""
         unlocked = session_matches(header) or session_matches(cookie)
+        if not unlocked and not console_gate_required(request, settings):
+            unlocked = True
         return {"unlocked": unlocked}
 
     @app.post("/api/session/unlock")
@@ -343,11 +347,15 @@ def create_app() -> FastAPI:
         host = request.client.host if request.client else ""
         if host not in {"127.0.0.1", "::1"}:
             return JSONResponse({"detail": "bootstrap is loopback only"}, status_code=403)
+        from app.core.access import console_gate_required
         from app.core.local_auth import session_matches
 
         header = request.headers.get("x-agentcenter-session") or ""
         cookie = request.cookies.get("ac_session") or ""
-        return JSONResponse({"unlocked": session_matches(header) or session_matches(cookie)})
+        unlocked = session_matches(header) or session_matches(cookie)
+        if not unlocked and not console_gate_required(request, settings):
+            unlocked = True
+        return JSONResponse({"unlocked": unlocked})
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health():

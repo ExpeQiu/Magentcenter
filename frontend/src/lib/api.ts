@@ -905,6 +905,7 @@ export interface SuperAiProvider {
   model: string;
   api_key_set: boolean;
   mock: boolean;
+  hosted_on?: string;
 }
 
 export interface SuperAiProviderUpdate {

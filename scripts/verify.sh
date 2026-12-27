@@ -221,13 +221,14 @@ check "单测 supervisor" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-ve
 check "单测 artifact availability" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-art AI_MOCK_MODE=true $PY -m pytest tests/test_artifact_availability.py -q --tb=line"
 check "单测 client session" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-client AI_MOCK_MODE=true $PY -m pytest tests/test_client_session.py -q --tb=line"
 check "单测 super_ai origin" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-origin AI_MOCK_MODE=true $PY -m pytest tests/test_super_ai_origin.py -q --tb=line"
+check "单测 super_ai 云端转发" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-superai-cloud AI_MOCK_MODE=true $PY -m pytest tests/test_cloud_super_ai_route.py -q --tb=line"
 check "单测 super_ai 闲聊" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-superai AI_MOCK_MODE=true $PY -m pytest tests/test_super_ai.py -q --tb=line"
 check "单测 super_ai 控制台写入" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-superai-console AI_MOCK_MODE=true $PY -m pytest tests/test_super_ai_console.py -q --tb=line"
 check "超级AI 分派回收浸泡" "SOAK_ROUNDS=1 '$ROOT/scripts/soak-superai-dispatch.sh'"
 check "单测 P0/P1 控制面" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-p0p1 AI_MOCK_MODE=true $PY -m pytest tests/test_superagent_p0_p1.py -q --tb=line"
 check "单测 P2 飞书/槽位/Overview" "cd '$ROOT/backend' && AGENTCENTER_DATA_DIR=/tmp/ac-verify-p2 AI_MOCK_MODE=true $PY -m pytest tests/test_p2_feishu_slots.py -q --tb=line"
 
-# 本地建单 origin=local；超级AI 建单 origin=super_ai（本机即协调器时）
+# 本地建单 origin=local；超级AI 建单走云端，本机即云端时 origin=super_ai
 echo -n "[verify] origin 边界 ... "
 ORIGIN_OUT="$(
   BASE_URL="$BASE_URL" $PY - <<'PY' 2>/dev/null || true

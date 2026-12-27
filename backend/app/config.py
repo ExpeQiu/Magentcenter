@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     cloud_connector: str = "auto"
     local_auth_enabled: bool = True
     # 控制台进入鉴权码。空值在启动时生成实例独有口令，不使用源码里的固定值。
+    # 本地 full/edge 的回环访问不走这道门；云端仍校验。
     entry_code: str = ""
     admin_token: str = ""
 

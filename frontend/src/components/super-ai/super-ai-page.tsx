@@ -173,6 +173,7 @@ export function SuperAiPage() {
   const [providerModel, setProviderModel] = useState("");
   const [providerKey, setProviderKey] = useState("");
   const [providerKeySet, setProviderKeySet] = useState(false);
+  const [providerHostedOn, setProviderHostedOn] = useState("");
   const [providerNote, setProviderNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [voiceHint, setVoiceHint] = useState("");
@@ -244,6 +245,8 @@ export function SuperAiPage() {
         setProviderBase(row.base_url || "");
         setProviderModel(row.model || "");
         setProviderKeySet(Boolean(row.api_key_set));
+        setProviderHostedOn(row.hosted_on || "");
+        if (row.hosted_on === "cloud") setProviderNote("模型在云端设置");
       })
       .catch((err) => {
         console.warn("super_ai provider", err);
@@ -668,6 +671,11 @@ export function SuperAiPage() {
       </header>
       {inputMode === "voice" ? <OverviewStrip /> : null}
       {providerOpen ? (
+        providerHostedOn === "cloud" ? (
+          <p className="border-b border-slate-800 px-5 py-3 text-sm text-slate-400">
+            本机超级AI 已对接云端，模型请在云端控制台设置。
+          </p>
+        ) : (
         <form
           className="flex flex-wrap items-end gap-2 border-b border-slate-800 px-5 py-3 text-sm"
           onSubmit={(e) => {
@@ -707,6 +715,7 @@ export function SuperAiPage() {
           </button>
           {providerNote ? <span className="pb-1 text-xs text-slate-400">{providerNote}</span> : null}
         </form>
+        )
       ) : null}
 
       {inputMode === "voice" ? (

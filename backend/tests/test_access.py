@@ -94,6 +94,7 @@ def test_tokens_cannot_bypass_management_or_open_websocket(tmp_path, monkeypatch
     init_db(f"sqlite+aiosqlite:///{tmp_path}/access.db")
     settings = Settings(
         local_auth_enabled=True,
+        deploy_profile="cloud",
         entry_code="test-entry",
         admin_token="admin-secret",
         fleet_enroll_token="secret",

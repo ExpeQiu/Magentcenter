@@ -559,8 +559,25 @@ async def cancel_task(task_id: str, request: Request) -> dict:
 @router.post("/conversations/{conversation_id}/turns")
 async def conversation_turn(conversation_id: str, req: TurnRequest, request: Request) -> dict:
     _check_protocol(req.protocol_version)
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_turn, relays_super_ai
     from app.core.super_ai import handle_turn
+    from app.models.schemas import SuperAiTurnResponse
 
+    settings = request.app.state.settings
+    if relays_super_ai(settings):
+        try:
+            data = await forward_turn(
+                settings,
+                {
+                    "text": req.text,
+                    "workspace_slug": "cyber",
+                    "session_id": req.session_id or conversation_id,
+                },
+                workspace_id="cyber",
+            )
+        except CloudSuperAiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return SuperAiTurnResponse(**data).model_dump(mode="json")
     result = await handle_turn(
         req.text,
         workspace_slug="cyber",

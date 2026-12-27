@@ -57,6 +57,14 @@ async def _device_principal(websocket: WebSocket):
     if not token:
         logger.info("voice ws denied reason=token_empty")
         raise AuthError(401, "local session required")
+    settings = getattr(websocket.app.state, "settings", None) or get_settings()
+    from app.core.cloud_super_ai import relays_super_ai
+
+    if relays_super_ai(settings):
+        logger.info("voice ws relay to cloud token=set")
+        from app.core.access import Principal
+
+        return Principal(kind="device", node_id="cloud-relay", role="conversation")
     principal = await resolve_token("", token)
     if principal.kind != "device":
         logger.info("voice ws denied reason=kind kind=%s", principal.kind)
@@ -282,7 +290,7 @@ async def voice_socket(websocket: WebSocket) -> None:
                 continue
             except DeviceAuthError as exc:
                 logger.info("voice turn denied device=%s detail=%s", principal.node_id, exc)
-                await websocket.send_json({"type": "ac.error", "detail": "device auth failed"})
+                await websocket.send_json({"type": "ac.error", "detail": str(exc) or "device auth failed"})
                 await websocket.send_json({"type": "ac.turn_done", "task_id": ""})
                 continue
             pending = result.pending

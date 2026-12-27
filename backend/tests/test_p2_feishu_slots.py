@@ -74,6 +74,7 @@ def test_feishu_events_endpoint(tmp_path, monkeypatch):
     settings = Settings(
         ai_mock_mode=True,
         local_auth_enabled=False,
+        deploy_profile="cloud",
         feishu_verification_token="secret-token",
         feishu_webhook_url="",
     )

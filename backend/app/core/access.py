@@ -108,6 +108,27 @@ def session_public(path: str) -> bool:
     return False
 
 
+def client_host(conn) -> str:
+    client = getattr(conn, "client", None)
+    return ((client.host if client else "") or "").strip().lower()
+
+
+def client_is_loopback(conn) -> bool:
+    host = client_host(conn)
+    if host in _LOOPBACK_HOSTS:
+        return True
+    return host.startswith("::ffff:127.")
+
+
+def console_gate_required(conn, settings) -> bool:
+    """云端或非本机回环仍要鉴权码。本地 full/edge 从 127.0.0.1 进入控制台可直接访问。"""
+    if not settings.local_auth_enabled:
+        return False
+    if settings.normalized_profile() != "cloud" and client_is_loopback(conn):
+        return False
+    return True
+
+
 def origin_allowed(origin: str) -> bool:
     origin = (origin or "").strip()
     if not origin:
@@ -227,7 +248,8 @@ def operator(request: Request, settings) -> Principal | None:
 
 async def enforce(request: Request, settings) -> JSONResponse | None:
     path = request.url.path
-    if not settings.local_auth_enabled and not path.startswith("/api/v2/hardware/"):
+    hardware = path.startswith("/api/v2/hardware/")
+    if not settings.local_auth_enabled and not hardware:
         return None
     if request.method == "OPTIONS" or session_public(path):
         return None
@@ -251,6 +273,16 @@ async def enforce(request: Request, settings) -> JSONResponse | None:
             request.state.principal = principal
             return None
         if node_token or device_token:
+            from app.core.cloud_super_ai import relays_super_ai
+
+            if (
+                device_token
+                and not node_token
+                and relays_super_ai(settings)
+                and _matches(_DEVICE_RULES, request.method, path)
+            ):
+                request.state.principal = Principal(kind="device", node_id="cloud-relay", role="conversation")
+                return None
             principal = await resolve_token(node_token, device_token)
             if not path_allowed(principal, request.method, path):
                 logger.info(
@@ -266,6 +298,9 @@ async def enforce(request: Request, settings) -> JSONResponse | None:
         principal = operator(request, settings)
         if principal is not None:
             request.state.principal = principal
+            return None
+        if not console_gate_required(request, settings) and not hardware:
+            request.state.principal = Principal(kind="disabled")
             return None
         raise AuthError(401, "local session required")
     except AuthError as exc:
@@ -298,6 +333,8 @@ async def authenticate_websocket(websocket, settings) -> Principal:
             presented = websocket.headers.get("x-admin-token") or ""
             if admin and presented == admin:
                 principal = Principal(kind="admin")
+            elif not console_gate_required(websocket, settings):
+                principal = Principal(kind="disabled")
             else:
                 raise AuthError(401, "local session required")
     if origin and not origin_allowed(origin):

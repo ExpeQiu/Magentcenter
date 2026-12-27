@@ -39,25 +39,32 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/super-ai", tags=["super-ai"])
 
 
+def _cloud_http(exc: Exception) -> HTTPException:
+    from app.core.cloud_super_ai import CloudSuperAiError
+
+    if isinstance(exc, CloudSuperAiError):
+        return HTTPException(status_code=exc.status_code, detail=exc.detail)
+    raise exc
+
+
 @router.get("/turns", response_model=list[SuperAiTurnCard])
 async def list_turns(request: Request) -> list[SuperAiTurnCard]:
-    """网页右侧卡片：本机记录，并在已绑定云端时带上云端会话（含 ESP32）。"""
+    """网页右侧卡片。非云端只展示云端超级AI 会话。"""
     settings = request.app.state.settings
-    profile = settings.normalized_profile()
-    from app.core.cloud_super_ai import forward_turns
-    from app.core.super_ai_feed import merge_cards, turn_cards
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_turns, relays_super_ai
+    from app.core.super_ai_feed import turn_cards
 
-    local = await turn_cards(profile=profile)
-    try:
-        remote_raw = await forward_turns(settings)
-    except Exception:
-        logger.exception("super_ai remote turns failed")
-        remote_raw = []
-    remote: list[SuperAiTurnCard] = []
-    for row in remote_raw:
-        if isinstance(row, dict):
-            remote.append(SuperAiTurnCard(**row))
-    return merge_cards(local, remote)
+    if relays_super_ai(settings):
+        try:
+            remote_raw = await forward_turns(settings)
+        except CloudSuperAiError as exc:
+            raise _cloud_http(exc) from exc
+        remote: list[SuperAiTurnCard] = []
+        for row in remote_raw:
+            if isinstance(row, dict):
+                remote.append(SuperAiTurnCard(**row))
+        return remote
+    return await turn_cards(profile=settings.normalized_profile())
 
 
 @router.get("/client/turns", response_model=list[SuperAiTurnCard])
@@ -77,12 +84,28 @@ async def client_turns(
 
 
 @router.get("/provider")
-async def get_provider() -> dict:
+async def get_provider(request: Request) -> dict:
+    settings = request.app.state.settings
+    from app.core.cloud_super_ai import relays_super_ai
+
+    if relays_super_ai(settings):
+        return {
+            "base_url": "",
+            "model": "",
+            "api_key_set": False,
+            "mock": False,
+            "hosted_on": "cloud",
+        }
     return super_ai_llm.public_provider()
 
 
 @router.put("/provider")
-async def put_provider(req: SuperAiProviderUpdate) -> dict:
+async def put_provider(req: SuperAiProviderUpdate, request: Request) -> dict:
+    settings = request.app.state.settings
+    from app.core.cloud_super_ai import relays_super_ai
+
+    if relays_super_ai(settings):
+        raise HTTPException(status_code=503, detail="超级AI 模型只在云端设置。")
     return super_ai_llm.save_provider(
         base_url=req.base_url,
         model=req.model,
@@ -91,21 +114,27 @@ async def put_provider(req: SuperAiProviderUpdate) -> dict:
 
 
 @router.get("/session/{session_id}")
-async def session_history(session_id: str) -> dict:
+async def session_history(session_id: str, request: Request) -> dict:
+    settings = request.app.state.settings
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_session, relays_super_ai
     from app.core import super_ai_session as sessions
 
+    if relays_super_ai(settings):
+        try:
+            return await forward_session(settings, session_id)
+        except CloudSuperAiError as exc:
+            raise _cloud_http(exc) from exc
     items = await sessions.recent(session_id)
     return {"session_id": session_id, "messages": items}
 
 
 @router.post("/turn", response_model=SuperAiTurnResponse)
 async def turn(req: SuperAiTurnRequest, request: Request) -> SuperAiTurnResponse:
-    """本机网页入口。联网协同时转发云端 Client turn；本机即云端时本地处理。"""
+    """网页入口。非云端一律转发云端超级AI；本机即云端时本地处理。"""
     settings = request.app.state.settings
-    from app.core.cloud_super_ai import CloudSuperAiError, forward_turn, remote_cloud_target
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_turn, relays_super_ai
 
-    target = await remote_cloud_target(settings)
-    if target is not None:
+    if relays_super_ai(settings):
         body = req.model_dump()
         try:
             data = await forward_turn(settings, body, workspace_id=req.workspace_slug or "cyber")
@@ -324,6 +353,15 @@ async def device_say(
     request: Request,
     x_device_token: str = Header(default=""),
 ) -> SuperAiTurnResponse:
+    settings = request.app.state.settings
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_device_turn, relays_super_ai
+
+    if relays_super_ai(settings):
+        try:
+            data = await forward_device_turn(settings, x_device_token, req.model_dump())
+        except CloudSuperAiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return SuperAiTurnResponse(**data)
     try:
         return await device_turn(
             x_device_token,
@@ -348,6 +386,15 @@ async def device_task_result(
     request: Request,
     x_device_token: str = Header(default=""),
 ) -> DeviceTaskResponse:
+    settings = request.app.state.settings
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_device_task, relays_super_ai
+
+    if relays_super_ai(settings):
+        try:
+            spoken = await forward_device_task(settings, x_device_token, task_id)
+        except CloudSuperAiError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        return DeviceTaskResponse(**spoken)
     try:
         spoken = await device_task(x_device_token, task_id, request.app.state.task_manager)
     except DeviceAuthError as exc:

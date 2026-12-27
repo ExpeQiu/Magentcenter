@@ -98,20 +98,38 @@ async def feishu_events(request: Request) -> JSONResponse:
         return JSONResponse({"ok": True, "deduped": True})
 
     session_id = f"feishu:{inbound.get('chat_id') or 'default'}"
-    result = await handle_turn(
-        inbound["text"],
-        workspace_slug="cyber",
-        pending=None,
-        last_href="",
-        registry=request.app.state.registry,
-        task_manager=request.app.state.task_manager,
-        monitor=request.app.state.monitor,
-        session_id=session_id,
-        subject_id=inbound.get("sender_id") or "feishu",
-        channel="feishu",
-        origin="super_ai",
-        client_id=inbound.get("sender_id") or "",
-    )
+    from app.core.cloud_super_ai import CloudSuperAiError, forward_turn, relays_super_ai
+    from app.models.schemas import SuperAiTurnResponse
+
+    if relays_super_ai(settings):
+        try:
+            data = await forward_turn(
+                settings,
+                {
+                    "text": inbound["text"],
+                    "workspace_slug": "cyber",
+                    "session_id": session_id,
+                },
+                workspace_id="cyber",
+            )
+        except CloudSuperAiError as exc:
+            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+        result = SuperAiTurnResponse(**data)
+    else:
+        result = await handle_turn(
+            inbound["text"],
+            workspace_slug="cyber",
+            pending=None,
+            last_href="",
+            registry=request.app.state.registry,
+            task_manager=request.app.state.task_manager,
+            monitor=request.app.state.monitor,
+            session_id=session_id,
+            subject_id=inbound.get("sender_id") or "feishu",
+            channel="feishu",
+            origin="super_ai",
+            client_id=inbound.get("sender_id") or "",
+        )
     await feishu_src.reply_text(settings, result.reply or "")
     logger.info(
         "feishu turn done run_id=%s intent=%s task_id=%s",

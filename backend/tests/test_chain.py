@@ -56,9 +56,14 @@ class _Monitor:
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCENTER_GUIDE_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DEPLOY_PROFILE", "cloud")
     monkeypatch.setattr(
         "app.core.super_ai_session.session_path", lambda: tmp_path / "sessions.json"
     )
+    from app.config import get_settings
+
+    get_settings.cache_clear()
     init_db(f"sqlite+aiosqlite:///{tmp_path}/chain.db")
     return tmp_path
 

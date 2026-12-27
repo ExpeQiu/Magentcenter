@@ -32,6 +32,7 @@ def gate(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENTCENTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("ENTRY_CODE", DEFAULT_CODE)
     monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DEPLOY_PROFILE", "cloud")
     get_settings.cache_clear()
     application = create_app()
 
@@ -134,11 +135,40 @@ def test_eighth_failure_starts_cooldown(gate):
         assert cooled.json()["detail"] == "尝试过多，请稍后再试"
 
 
+def test_local_loopback_opens_console_without_entry_code(tmp_path, monkeypatch):
+    reset_entry_attempts()
+    monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AGENTCENTER_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("ENTRY_CODE", DEFAULT_CODE)
+    monkeypatch.setenv("LOCAL_AUTH_ENABLED", "true")
+    monkeypatch.setenv("DEPLOY_PROFILE", "full")
+    get_settings.cache_clear()
+    application = create_app()
+
+    @asynccontextmanager
+    async def quiet(app):
+        yield
+
+    application.router.lifespan_context = quiet
+    with TestClient(application, client=("127.0.0.1", 50000), raise_server_exceptions=False) as client:
+        status = client.get("/api/session/status")
+        assert status.status_code == 200
+        assert status.json()["unlocked"] is True
+        assert client.get("/api/tasks").status_code != 401
+    with TestClient(application) as remote:
+        locked = remote.get("/api/session/status")
+        assert locked.json()["unlocked"] is False
+        assert remote.get("/api/tasks").status_code == 401
+    reset_entry_attempts()
+    get_settings.cache_clear()
+
+
 def test_custom_entry_code_replaces_default(tmp_path, monkeypatch):
     reset_entry_attempts()
     monkeypatch.setenv("AGENTCENTER_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("AGENTCENTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.setenv("ENTRY_CODE", "only-this")
+    monkeypatch.setenv("DEPLOY_PROFILE", "cloud")
     get_settings.cache_clear()
     application = create_app()
 
